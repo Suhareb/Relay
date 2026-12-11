@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "app.relay"
+    namespace = "suhareb.relay"
     compileSdk = 35
 
     defaultConfig {
