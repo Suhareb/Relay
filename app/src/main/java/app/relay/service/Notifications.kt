@@ -13,13 +13,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.relay.MainActivity
-import app.relay.R
 
 object Notifications {
     private const val CHANNEL_SHARING = "sharing"
     private const val CHANNEL_ALERTS = "alerts"
     const val ID_FOREGROUND = 1
     private const val ID_ALERT = 2
+
+    private fun icon(context: Context): Int =
+        context.resources.getIdentifier("ic_stat_relay", "drawable", context.packageName)
+            .takeIf { it != 0 } ?: context.applicationInfo.icon
 
     fun ensureChannels(context: Context) {
         val nm = NotificationManagerCompat.from(context)
@@ -43,7 +46,7 @@ object Notifications {
             PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_SHARING)
-            .setSmallIcon(R.drawable.ic_stat_relay)
+            .setSmallIcon(icon(context))
             .setContentTitle("Relay is sharing your connection")
             .setContentText("Tap to open. Only devices on your sharing network can use it.")
             .setContentIntent(open)
@@ -59,7 +62,7 @@ object Notifications {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(R.drawable.ic_stat_relay)
+            .setSmallIcon(icon(context))
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)

@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -37,7 +38,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.datastore.preferences.core.MutablePreferences
 import android.os.Build
 import app.relay.AppContainer
-import app.relay.BuildConfig
 import app.relay.LocalContainer
 import app.relay.core.designsystem.AccentPresets
 import app.relay.core.designsystem.ChoiceChips
@@ -83,6 +83,10 @@ fun SettingsScreen() {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val s = ui.settings
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val versionName = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+    }
     var portText by remember(s.proxyPort) { mutableStateOf(s.proxyPort.toString()) }
     val portValue = portText.toIntOrNull()
     val portValid = portValue != null && portValue in 1024..65535
@@ -207,7 +211,7 @@ fun SettingsScreen() {
         item { SectionHeader("About") }
         item {
             SettingsCard {
-                Text("Relay ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Relay $versionName", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("License: Apache-2.0", style = MaterialTheme.typography.bodyMedium)
                 Text("Developed by the Relay contributors. Pull requests, bug reports and hardware test results are welcome.", style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(onClick = { uriHandler.openUri(GITHUB_URL) }) { Text("GitHub repository") }
