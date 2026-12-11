@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "app.relay"
+        applicationId = "suhareb.relay"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
