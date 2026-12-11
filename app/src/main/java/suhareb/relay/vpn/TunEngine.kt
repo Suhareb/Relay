@@ -113,7 +113,7 @@ private fun readHeadStatus(input: InputStream): String {
         }
         if (state == 4) break
     }
-    return sb.substringBefore("\r\n")
+    return sb.toString().substringBefore("\r\n")
 }
 
 /** Opens an HTTP CONNECT tunnel to [host]:[port] through the Relay proxy at [proxyHost]:[proxyPort]. */
