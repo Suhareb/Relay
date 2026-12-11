@@ -41,6 +41,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -79,7 +80,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpenSettings: () -> Unit, onOpenConnect: () -> Unit) {
+fun HomeScreen(onOpenSettings: () -> Unit, onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
     val container = LocalContainer.current
     val vm: HomeViewModel = viewModel(factory = viewModelFactory { initializer { HomeViewModel(container) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -205,6 +206,11 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenConnect: () -> Unit) {
             }
         }
         item {
+            OutlinedButton(onClick = onOpenClient, modifier = Modifier.fillMaxWidth()) {
+                Text("Receive through another Relay (VPN)")
+            }
+        }
+        item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OverviewTile("Upstream", if (ui.upstream.available) ui.upstream.label else "None", Modifier.weight(1f))
                 OverviewTile(
@@ -234,7 +240,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenConnect: () -> Unit) {
         }
         item {
             Text(
-                "Relay shares through a proxy. Devices must set Relay as their Wi-Fi proxy, and only apps that respect the proxy settings will use your connection.",
+                "Relay shares through a proxy. Devices must set Relay as their Wi-Fi proxy, and only apps that respect the proxy settings will use your connection. Android phones running Relay can instead use \u201CReceive through another Relay\u201D to tunnel every app.",
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
             )
         }

@@ -28,9 +28,13 @@ Connection modes: **Wi-Fi repeater** (upstream = Wi-Fi) and **Mobile data** (ups
 - Settings: theme, dynamic color, accent presets, mode, sharing type, port, timeout, notifications, VPN routing, history controls
 - No ads, accounts, analytics or telemetry. The only self-initiated traffic is the optional latency check (off by default)
 
+## Receiver mode (full-device tunnel for Android)
+
+On the receiving phone: join the sharing Wi-Fi, open Relay, tap **Receive through another Relay (VPN)**, check the detected address (for Wi-Fi Direct usually `192.168.49.1`) and connect. Relay uses Android's `VpnService` with a small user-space TCP/IP stack: every TCP connection becomes an HTTP CONNECT tunnel through the host's proxy, and DNS is forwarded as DNS-over-TCP. UDP other than DNS (QUIC/HTTP3, games, calls), ICMP and IPv6 are not carried.
+
 ## What Relay does not do
 
-- **It does not tunnel the whole device.** Only apps that honour the system proxy use the shared connection. Apps that ignore it will not work. There is no VPNService-based full tunnel yet.
+- **Other devices (PCs, iPhones) must set the proxy by hand.** Only Android phones running Relay can tunnel every app (see Receiver mode). Apps on other devices that ignore the proxy will not work.
 - **It cannot turn Android's own hotspot on or off.** That API is privileged. Relay does not use reflection or hidden APIs.
 - **It does not know your clients' names or MACs.** Android hides DHCP/ARP data from apps, so the device list is built from proxy connections. Names are only those you set yourself.
 - **Local-only hotspots have no internet.** Clients reach the internet only through the proxy.
@@ -59,7 +63,7 @@ The wrapper JAR is not included in this scaffold, so run the `gradle wrapper` st
 Single Gradle module, package-level separation (easy to split into modules later):
 
 ```
-app.relay
+suhareb.relay
 ├── domain/              models and enums
 ├── data/                DataStore settings, local history
 ├── core/designsystem/   Material 3 theme, shared composables, traffic chart

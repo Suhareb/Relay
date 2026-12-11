@@ -160,7 +160,7 @@ fun ConnectScreen(onBack: () -> Unit) {
 
         item {
             InfoBanner(
-                "Only apps that follow the system proxy settings will use your connection. Apps that ignore the proxy won\u2019t work, and Relay does not tunnel the whole device.",
+                "Only apps that follow the system proxy settings will use your connection. Apps that ignore the proxy won\u2019t work, unless the other device is an Android phone running Relay: it can use \u201CReceive through another Relay\u201D to tunnel every app.",
                 icon = Icons.Rounded.Warning,
                 container = MaterialTheme.colorScheme.tertiaryContainer,
                 content = MaterialTheme.colorScheme.onTertiaryContainer
