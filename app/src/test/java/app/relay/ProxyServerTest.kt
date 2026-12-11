@@ -1,0 +1,150 @@
+package app.relay
+
+import app.relay.core.network.ProxyServer
+import app.relay.core.network.Upstream
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.concurrent.thread
+
+class ProxyServerTest {
+    private class DirectUpstream : Upstream {
+        override fun resolve(host: String) = InetAddress.getAllByName(host).toList()
+        override fun connect(address: InetAddress, port: Int, timeoutMs: Int): Socket =
+            Socket().also { it.connect(InetSocketAddress(address, port), timeoutMs) }
+    }
+
+    private val loopback: InetAddress = InetAddress.getLoopbackAddress()
+    private lateinit var echo: ServerSocket
+    private val proxies = mutableListOf<ProxyServer>()
+
+    @Before
+    fun setUp() {
+        echo = ServerSocket(0, 5, loopback)
+        thread(isDaemon = true) {
+            while (!echo.isClosed) {
+                try {
+                    val s = echo.accept()
+                    thread(isDaemon = true) {
+                        s.use {
+                            val buf = ByteArray(1024)
+                            val n = it.getInputStream().read(buf)
+                            if (n > 0) it.getOutputStream().write(buf, 0, n)
+                        }
+                    }
+                } catch (e: Exception) {
+                    break
+                }
+            }
+        }
+    }
+
+    @After
+    fun tearDown() {
+        echo.close()
+        proxies.forEach { it.stop() }
+    }
+
+    private fun startProxy(permissive: Boolean): Int {
+        val p = if (permissive) ProxyServer(0, DirectUpstream(), loopback, { true }, { true })
+        else ProxyServer(0, DirectUpstream(), loopback, { true })
+        proxies += p
+        return p.start()
+    }
+
+    private fun readHead(input: InputStream): String {
+        val out = ByteArrayOutputStream()
+        while (!out.toString("ISO-8859-1").endsWith("\r\n\r\n")) {
+            val b = input.read()
+            if (b < 0) break
+            out.write(b)
+        }
+        return out.toString("ISO-8859-1")
+    }
+
+    private fun exchange(port: Int, request: String): String =
+        Socket(loopback, port).use { s ->
+            s.soTimeout = 5000
+            s.getOutputStream().write(request.toByteArray())
+            readHead(s.getInputStream())
+        }
+
+    @Test
+    fun connectTunnelsBytesBothWays() {
+        val port = startProxy(permissive = true)
+        Socket(loopback, port).use { s ->
+            s.soTimeout = 5000
+            val target = "127.0.0.1:${echo.localPort}"
+            s.getOutputStream().write("CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray())
+            val head = readHead(s.getInputStream())
+            assertTrue(head, head.startsWith("HTTP/1.1 200"))
+            s.getOutputStream().write("ping".toByteArray())
+            val reply = ByteArray(4)
+            var read = 0
+            while (read < 4) read += s.getInputStream().read(reply, read, 4 - read)
+            assertEquals("ping", String(reply))
+        }
+    }
+
+    @Test
+    fun malformedRequestGets400() {
+        val port = startProxy(permissive = true)
+        assertTrue(exchange(port, "NONSENSE\r\n\r\n").startsWith("HTTP/1.1 400"))
+    }
+
+    @Test
+    fun plainOriginFormRequestIsRejectedWithHelpfulMessage() {
+        val port = startProxy(permissive = true)
+        assertTrue(exchange(port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").startsWith("HTTP/1.1 400"))
+    }
+
+    @Test
+    fun oversizedHeaderGets431() {
+        val port = startProxy(permissive = true)
+        // exactly one byte over the 16 KiB limit and no terminator, so the proxy has read everything when it rejects
+        val prefix = "GET http://example.com/ HTTP/1.1\r\nX: "
+        val big = prefix + "a".repeat(16 * 1024 + 1 - prefix.length)
+        assertTrue(exchange(port, big).startsWith("HTTP/1.1 431"))
+    }
+
+    @Test
+    fun loopbackDestinationsAreForbiddenByDefault() {
+        val port = startProxy(permissive = false)
+        val target = "127.0.0.1:${echo.localPort}"
+        assertTrue(exchange(port, "CONNECT $target HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 403"))
+    }
+
+    @Test
+    fun nonPrivateClientsAreDropped() {
+        // default client policy rejects loopback clients, so the connection is closed without a response
+        val p = ProxyServer(0, DirectUpstream(), loopback)
+        proxies += p
+        val port = p.start()
+        Socket(loopback, port).use { s ->
+            s.soTimeout = 3000
+            s.getOutputStream().write("CONNECT a:1 HTTP/1.1\r\n\r\n".toByteArray())
+            assertEquals(-1, s.getInputStream().read())
+        }
+    }
+
+    @Test
+    fun blockedClientsCannotConnect() {
+        val p = ProxyServer(0, DirectUpstream(), loopback, { true }, { true })
+        proxies += p
+        val port = p.start()
+        p.registry.setBlocked("127.0.0.1", true)
+        Socket(loopback, port).use { s ->
+            s.soTimeout = 3000
+            s.getOutputStream().write("CONNECT a:1 HTTP/1.1\r\n\r\n".toByteArray())
+            assertEquals(-1, s.getInputStream().read())
+        }
+    }
+}

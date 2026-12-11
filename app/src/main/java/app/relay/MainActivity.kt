@@ -1,0 +1,25 @@
+package app.relay
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.relay.core.designsystem.RelayTheme
+import app.relay.domain.AppSettings
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val container = (application as RelayApp).container
+        setContent {
+            val settings by container.settings.settings.collectAsStateWithLifecycle(AppSettings())
+            CompositionLocalProvider(LocalContainer provides container) {
+                RelayTheme(settings) { RelayRoot() }
+            }
+        }
+    }
+}

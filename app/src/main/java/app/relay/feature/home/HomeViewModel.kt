@@ -1,0 +1,68 @@
+package app.relay.feature.home
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.relay.AppContainer
+import app.relay.core.network.CapabilityIssue
+import app.relay.data.Keys
+import app.relay.domain.AppSettings
+import app.relay.domain.ClientInfo
+import app.relay.domain.ConnectionMode
+import app.relay.domain.SharingState
+import app.relay.domain.TrafficSample
+import app.relay.domain.TrafficTotals
+import app.relay.domain.UpstreamState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class HomeUi(
+    val sharing: SharingState = SharingState(),
+    val upstream: UpstreamState = UpstreamState(),
+    val samples: List<TrafficSample> = emptyList(),
+    val totals: TrafficTotals = TrafficTotals(),
+    val clients: List<ClientInfo> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val issues: List<CapabilityIssue> = emptyList()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HomeViewModel(private val c: AppContainer) : ViewModel() {
+    private val refresh = MutableStateFlow(0)
+
+    // While idle we only watch (no keep-alive), so the dashboard stays useful without holding mobile data up.
+    private val idleUpstream = c.settings.settings
+        .map { it.mode to it.routeThroughVpn }
+        .distinctUntilChanged()
+        .flatMapLatest { (mode, vpn) -> c.upstreamMonitor.observe(mode, vpn, keepAlive = false) }
+        .onStart { emit(UpstreamState()) }
+
+    private val live = combine(c.sharing.state, c.sharing.samples, c.sharing.totals, c.sharing.clients) { s, sm, t, cl ->
+        HomeUi(sharing = s, samples = sm, totals = t, clients = cl)
+    }
+
+    val ui: StateFlow<HomeUi> = combine(
+        combine(live, c.sharing.upstream, idleUpstream, c.settings.settings) { l, up, idle, settings ->
+            l.copy(upstream = if (l.sharing.isRunning) up else idle, settings = settings)
+        },
+        refresh
+    ) { base, _ ->
+        base.copy(issues = c.capabilities.check(base.settings.mode, base.settings.downstream))
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUi())
+
+    fun refresh() { refresh.value += 1 }
+    fun start() = c.sharing.start()
+    fun stop() = c.sharing.stop()
+
+    fun setMode(mode: ConnectionMode) {
+        viewModelScope.launch { c.settings.update { this[Keys.MODE] = mode.name } }
+    }
+}

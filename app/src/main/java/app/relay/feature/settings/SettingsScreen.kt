@@ -1,0 +1,226 @@
+package app.relay.feature.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.datastore.preferences.core.MutablePreferences
+import android.os.Build
+import app.relay.AppContainer
+import app.relay.BuildConfig
+import app.relay.LocalContainer
+import app.relay.core.designsystem.AccentPresets
+import app.relay.core.designsystem.ChoiceChips
+import app.relay.core.designsystem.InfoBanner
+import app.relay.core.designsystem.ScreenScaffold
+import app.relay.core.designsystem.SectionHeader
+import app.relay.core.designsystem.SwitchRow
+import app.relay.data.Keys
+import app.relay.domain.AppSettings
+import app.relay.domain.ConnectionMode
+import app.relay.domain.DownstreamType
+import app.relay.domain.SpeedUnit
+import app.relay.domain.ThemeMode
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+const val GITHUB_URL = "https://github.com/your-username/relay" // Replace with your repository URL before publishing
+
+data class SettingsUi(
+    val settings: AppSettings = AppSettings(),
+    val sharingActive: Boolean = false,
+    val vpnActive: Boolean = false,
+    val historyCount: Int = 0
+)
+
+class SettingsViewModel(private val c: AppContainer) : ViewModel() {
+    val ui: StateFlow<SettingsUi> = combine(
+        c.settings.settings, c.sharing.state, c.upstreamMonitor.vpnActive(), c.history.entries
+    ) { s, sharing, vpn, h -> SettingsUi(s, sharing.isRunning, vpn, h.size) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUi())
+
+    fun update(block: MutablePreferences.() -> Unit) { viewModelScope.launch { c.settings.update(block) } }
+    fun clearHistory() { viewModelScope.launch { c.history.clear() } }
+}
+
+@Composable
+fun SettingsScreen() {
+    val container = LocalContainer.current
+    val vm: SettingsViewModel = viewModel(factory = viewModelFactory { initializer { SettingsViewModel(container) } })
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val s = ui.settings
+    val uriHandler = LocalUriHandler.current
+    var portText by remember(s.proxyPort) { mutableStateOf(s.proxyPort.toString()) }
+    val portValue = portText.toIntOrNull()
+    val portValid = portValue != null && portValue in 1024..65535
+    val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    ScreenScaffold("Settings") {
+        item { SectionHeader("Appearance") }
+        item {
+            SettingsCard {
+                ChoiceChips(
+                    listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark"), s.theme
+                ) { v -> vm.update { this[Keys.THEME] = v.name } }
+                SwitchRow(
+                    "Material You dynamic colors", s.dynamicColor && dynamicAvailable,
+                    { v -> vm.update { this[Keys.DYNAMIC] = v } },
+                    subtitle = if (dynamicAvailable) "Use colors from your wallpaper" else "Requires Android 12 or newer",
+                    enabled = dynamicAvailable
+                )
+                val accentActive = !(s.dynamicColor && dynamicAvailable)
+                Text(
+                    "Accent color" + if (accentActive) "" else " (turn off dynamic colors to use)",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AccentPresets.forEachIndexed { i, color ->
+                        val selected = s.accentIndex == i
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.size(36.dp).clip(CircleShape).background(color)
+                                .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier)
+                                .clickable(enabled = accentActive) { vm.update { this[Keys.ACCENT] = if (selected) -1 else i } }
+                        )
+                    }
+                }
+            }
+        }
+
+        item { SectionHeader("Network") }
+        item {
+            SettingsCard {
+                Text("Default connection mode", style = MaterialTheme.typography.bodyLarge)
+                ChoiceChips(ConnectionMode.entries.map { it to it.label }, s.mode, enabled = !ui.sharingActive) { v ->
+                    vm.update { this[Keys.MODE] = v.name }
+                }
+                Text("Sharing network type", style = MaterialTheme.typography.bodyLarge)
+                ChoiceChips(DownstreamType.entries.map { it to it.label }, s.downstream, enabled = !ui.sharingActive) { v ->
+                    vm.update { this[Keys.DOWNSTREAM] = v.name }
+                }
+                Text(s.downstream.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { t ->
+                        portText = t.filter { it.isDigit() }.take(5)
+                        val v = portText.toIntOrNull()
+                        if (v != null && v in 1024..65535) vm.update { this[Keys.PORT] = v }
+                    },
+                    label = { Text("Proxy port (1024\u201365535)") },
+                    isError = !portValid,
+                    enabled = !ui.sharingActive,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                SwitchRow(
+                    "Connection checks", s.autoChecks, { v -> vm.update { this[Keys.AUTO_CHECKS] = v } },
+                    subtitle = "Measure latency every 15 s by opening a connection to 1.1.1.1. This is the only traffic Relay creates itself."
+                )
+                Text("Session timeout", style = MaterialTheme.typography.bodyLarge)
+                ChoiceChips(listOf(0 to "Off", 30 to "30 min", 60 to "1 h", 120 to "2 h"), s.sessionTimeoutMin) { v ->
+                    vm.update { this[Keys.TIMEOUT] = v }
+                }
+                SwitchRow(
+                    "Connection notifications", s.notifications, { v -> vm.update { this[Keys.NOTIFY] = v } },
+                    subtitle = "Alert me when the upstream connection drops"
+                )
+                SwitchRow(
+                    "Route through VPN", s.routeThroughVpn, { v -> vm.update { this[Keys.ROUTE_VPN] = v } },
+                    subtitle = "Send shared traffic through the phone\u2019s active VPN instead of the Wi-Fi / mobile network. Only affects apps that use the proxy.",
+                    enabled = !ui.sharingActive
+                )
+                Text("Speed unit", style = MaterialTheme.typography.bodyLarge)
+                ChoiceChips(SpeedUnit.entries.map { it to it.label }, s.speedUnit) { v -> vm.update { this[Keys.SPEED_UNIT] = v.name } }
+            }
+        }
+
+        item { SectionHeader("Security") }
+        item {
+            SettingsCard {
+                SwitchRow("Show password by default", s.showPassword, { v -> vm.update { this[Keys.SHOW_PASSWORD] = v } })
+                SwitchRow("Confirm before stopping", s.confirmStop, { v -> vm.update { this[Keys.CONFIRM_STOP] = v } })
+                Text("Passwords", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Android generates a new random WPA2 password every time sharing starts. Relay never saves it or writes it to logs.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text("VPN status", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (ui.vpnActive) {
+                        if (s.routeThroughVpn) "A VPN is active. Proxy traffic from client devices uses it."
+                        else "A VPN is active, but shared traffic bypasses it. Turn on \u201CRoute through VPN\u201D to change that."
+                    } else "No VPN detected.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item { SectionHeader("Privacy") }
+        item {
+            SettingsCard {
+                SwitchRow("Keep session history", s.saveHistory, { v -> vm.update { this[Keys.SAVE_HISTORY] = v } }, subtitle = "Stored only on this phone")
+                OutlinedButton(onClick = vm::clearHistory, enabled = ui.historyCount > 0) { Text("Clear history (${ui.historyCount})") }
+                Text(
+                    "Relay has no ads, accounts, analytics or telemetry. It makes no network connections of its own except the optional latency check above. Proxy traffic passes straight through your phone and is not logged.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "Open-source licenses: Relay is Apache-2.0. It uses AndroidX, Jetpack Compose, Kotlin and Coroutines (Apache-2.0) and ZXing core (Apache-2.0).",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item { SectionHeader("About") }
+        item {
+            SettingsCard {
+                Text("Relay ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("License: Apache-2.0", style = MaterialTheme.typography.bodyMedium)
+                Text("Developed by the Relay contributors. Pull requests, bug reports and hardware test results are welcome.", style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(onClick = { uriHandler.openUri(GITHUB_URL) }) { Text("GitHub repository") }
+            }
+        }
+        item { InfoBanner("Relay shares through an HTTP proxy. It cannot turn Android\u2019s own hotspot on or off, and apps that ignore proxy settings won\u2019t use the shared connection.") }
+    }
+}
+
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    }
+}
