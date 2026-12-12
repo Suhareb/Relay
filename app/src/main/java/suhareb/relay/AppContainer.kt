@@ -6,6 +6,10 @@ import suhareb.relay.core.network.UpstreamMonitor
 import suhareb.relay.data.HistoryRepository
 import suhareb.relay.data.SettingsRepository
 import suhareb.relay.service.SharingController
+import suhareb.relay.vpn.ReceiverController
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,4 +23,13 @@ class AppContainer(context: Context) {
     val upstreamMonitor = UpstreamMonitor(appContext)
     val capabilities = CapabilityChecker(appContext)
     val sharing = SharingController(appContext, scope, settings, history, upstreamMonitor, capabilities)
+    val receiver = ReceiverController(appContext, scope, settings, sharing)
+
+    init {
+        scope.launch {
+            settings.settings.map { it.autoConnect }.distinctUntilChanged().collect { on ->
+                if (on) receiver.startWatching() else receiver.stopWatching()
+            }
+        }
+    }
 }

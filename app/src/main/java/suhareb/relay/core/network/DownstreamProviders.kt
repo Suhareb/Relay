@@ -72,7 +72,7 @@ internal suspend fun awaitInterfaceAddress(prefixes: List<String>, timeoutMs: Lo
 
 /** Wi-Fi Direct group owner. Clients see a normal WPA2 Wi-Fi network named DIRECT-xx-... */
 @SuppressLint("MissingPermission")
-class WifiDirectProvider(private val context: Context) : DownstreamProvider {
+class WifiDirectProvider(private val context: Context, private val password: String? = null) : DownstreamProvider {
     private val manager = context.getSystemService(WifiP2pManager::class.java)
     private var channel: WifiP2pManager.Channel? = null
 
@@ -101,8 +101,8 @@ class WifiDirectProvider(private val context: Context) : DownstreamProvider {
             try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     val config = WifiP2pConfig.Builder()
-                        .setNetworkName("DIRECT-rl-Relay")
-                        .setPassphrase(PasswordGenerator.generate())
+                        .setNetworkName(SSID)
+                        .setPassphrase(password ?: PasswordGenerator.generate())
                         .enablePersistentMode(false)
                         .build()
                     m.createGroup(ch, config, listener(cont))
@@ -141,6 +141,33 @@ class WifiDirectProvider(private val context: Context) : DownstreamProvider {
             DownstreamType.WIFI_DIRECT, g.networkName, g.passphrase, "WPA2-PSK", host,
             "Android always names Wi-Fi Direct networks DIRECT-xx-..."
         )
+    }
+
+    companion object {
+        const val SSID = "DIRECT-rl-Relay"
+
+        /**
+         * A Wi-Fi Direct group outlives the app when it is force-stopped. Call this when Relay starts
+         * and is not sharing: it removes a leftover Relay group (and only a Relay group).
+         */
+        @SuppressLint("MissingPermission")
+        fun cleanupStaleGroup(context: Context) {
+            if (Build.VERSION.SDK_INT < 29) return
+            try {
+                val m = context.getSystemService(WifiP2pManager::class.java) ?: return
+                val ch = m.initialize(context, Looper.getMainLooper(), null) ?: return
+                val done = { if (Build.VERSION.SDK_INT >= 27) runCatching { ch.close() } }
+                m.requestGroupInfo(ch) { group ->
+                    if (group != null && group.networkName == SSID) {
+                        m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() { done() }
+                            override fun onFailure(reason: Int) { done() }
+                        })
+                    } else done()
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun stop() {

@@ -95,6 +95,21 @@ class ProxyServerTest {
     }
 
     @Test
+    fun relayPingAnswersRelayOk() {
+        val port = startProxy(permissive = true)
+        Socket(loopback, port).use { sock ->
+            sock.soTimeout = 5000
+            sock.getOutputStream().write("GET /__relay/ping HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+            val head = readHead(sock.getInputStream())
+            assertTrue(head, head.startsWith("HTTP/1.1 200"))
+            val body = ByteArray(8)
+            var read = 0
+            while (read < 8) read += sock.getInputStream().read(body, read, 8 - read)
+            assertEquals("relay-ok", String(body))
+        }
+    }
+
+    @Test
     fun malformedRequestGets400() {
         val port = startProxy(permissive = true)
         assertTrue(exchange(port, "NONSENSE\r\n\r\n").startsWith("HTTP/1.1 400"))

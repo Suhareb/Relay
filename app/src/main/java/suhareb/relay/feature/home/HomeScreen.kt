@@ -80,7 +80,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpenSettings: () -> Unit, onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
+fun HomeScreen(onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
     val container = LocalContainer.current
     val vm: HomeViewModel = viewModel(factory = viewModelFactory { initializer { HomeViewModel(container) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -126,7 +126,6 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenConnect: () -> Unit, onOpenClie
                     "Relay", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 8.dp).weight(1f)
                 )
-                IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "Settings") }
             }
         }
         item {

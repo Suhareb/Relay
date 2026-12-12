@@ -135,6 +135,8 @@ class ClientRecord(val ip: String, val firstSeen: Long) {
     val down = AtomicLong()
     val up = AtomicLong()
     val active = AtomicInteger()
+    @Volatile var heartbeatAt: Long = 0L
+    @Volatile var byeAt: Long = 0L
     val sockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
 }
 
@@ -158,7 +160,10 @@ class ClientRegistry {
 
     fun snapshot(): List<ClientInfo> =
         records.values.map {
-            ClientInfo(it.ip, it.firstSeen, it.lastSeen, it.down.get(), it.up.get(), it.active.get(), it.ip in blocked)
+            ClientInfo(
+                it.ip, it.firstSeen, it.lastSeen, it.down.get(), it.up.get(), it.active.get(), it.ip in blocked,
+                it.heartbeatAt, it.byeAt
+            )
         }.sortedByDescending { it.lastSeenMillis }
 }
 
@@ -229,6 +234,10 @@ class ProxyServer(
             val input = BufferedInputStream(client.getInputStream(), 8192)
             val request = HttpRequestParser.parse(input)
             client.soTimeout = IDLE_TIMEOUT_MS
+            if (request.method == "GET" && request.target.startsWith("/__relay/")) {
+                handleControl(client, request.target, record)
+                return
+            }
             if (request.method == "CONNECT") {
                 val (host, port) = HttpRequestParser.parseAuthority(request.target, null)
                 remote = openRemote(host, port)
@@ -266,6 +275,23 @@ class ProxyServer(
             remote?.let { record.sockets -= it; closeQuietly(it) }
             openSockets -= client
             closeQuietly(client)
+        }
+    }
+
+    /** Tiny control endpoint used by other Relay phones: presence heartbeat and goodbye. */
+    private fun handleControl(client: Socket, target: String, record: ClientRecord) {
+        when (target) {
+            "/__relay/ping" -> record.heartbeatAt = System.currentTimeMillis()
+            "/__relay/bye" -> record.byeAt = System.currentTimeMillis()
+            else -> throw ProxyException(400, "Unknown control request")
+        }
+        val body = "relay-ok".toByteArray()
+        client.getOutputStream().apply {
+            write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray()
+            )
+            write(body)
+            flush()
         }
     }
 

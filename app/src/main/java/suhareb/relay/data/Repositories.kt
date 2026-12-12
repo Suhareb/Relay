@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import suhareb.relay.core.util.SecretStore
 import suhareb.relay.domain.AppSettings
 import suhareb.relay.domain.ConnectionMode
 import suhareb.relay.domain.DownstreamType
@@ -36,6 +37,8 @@ object Keys {
     val SPEED_UNIT = stringPreferencesKey("speed_unit")
     val SAVE_HISTORY = booleanPreferencesKey("save_history")
     val HISTORY = stringPreferencesKey("history")
+    val AUTO_CONNECT = booleanPreferencesKey("auto_connect")
+    val PASSWORD_ENC = stringPreferencesKey("password_enc")
     const val DEVICE_NAME_PREFIX = "dev_"
 }
 
@@ -52,7 +55,7 @@ class SettingsRepository(context: Context) {
             dynamicColor = p[Keys.DYNAMIC] ?: defaults.dynamicColor,
             accentIndex = p[Keys.ACCENT] ?: defaults.accentIndex,
             mode = p[Keys.MODE].toEnum(ConnectionMode.WIFI_REPEATER),
-            downstream = p[Keys.DOWNSTREAM].toEnum(DownstreamType.WIFI_DIRECT),
+            downstream = p[Keys.DOWNSTREAM].toEnum(DownstreamType.AUTO),
             proxyPort = (p[Keys.PORT] ?: defaults.proxyPort).coerceIn(1024, 65535),
             autoChecks = p[Keys.AUTO_CHECKS] ?: defaults.autoChecks,
             sessionTimeoutMin = p[Keys.TIMEOUT] ?: defaults.sessionTimeoutMin,
@@ -61,7 +64,8 @@ class SettingsRepository(context: Context) {
             confirmStop = p[Keys.CONFIRM_STOP] ?: defaults.confirmStop,
             routeThroughVpn = p[Keys.ROUTE_VPN] ?: defaults.routeThroughVpn,
             speedUnit = p[Keys.SPEED_UNIT].toEnum(SpeedUnit.AUTO),
-            saveHistory = p[Keys.SAVE_HISTORY] ?: defaults.saveHistory
+            saveHistory = p[Keys.SAVE_HISTORY] ?: defaults.saveHistory,
+            autoConnect = p[Keys.AUTO_CONNECT] ?: defaults.autoConnect
         )
     }
 
@@ -70,6 +74,15 @@ class SettingsRepository(context: Context) {
         p.asMap().entries
             .filter { it.key.name.startsWith(Keys.DEVICE_NAME_PREFIX) }
             .associate { it.key.name.removePrefix(Keys.DEVICE_NAME_PREFIX) to it.value.toString() }
+    }
+
+    /** The user-chosen sharing password, encrypted at rest with the Android Keystore. */
+    val savedPassword: Flow<String?> = store.data.map { p -> p[Keys.PASSWORD_ENC]?.let { SecretStore.decrypt(it) } }
+
+    suspend fun setPassword(password: String?) {
+        store.edit {
+            if (password.isNullOrEmpty()) it.remove(Keys.PASSWORD_ENC) else it[Keys.PASSWORD_ENC] = SecretStore.encrypt(password)
+        }
     }
 
     suspend fun current(): AppSettings = settings.first()

@@ -8,6 +8,10 @@ enum class ConnectionMode(val label: String) {
 }
 
 enum class DownstreamType(val label: String, val description: String) {
+    AUTO(
+        "Automatic",
+        "Picks the best method your phone supports: Wi-Fi Direct, then a local-only hotspot, then the system hotspot. Recommended."
+    ),
     WIFI_DIRECT(
         "Wi-Fi Direct",
         "Creates a private Wi-Fi group for your devices. Works next to a normal Wi-Fi connection on most phones. Recommended."
@@ -58,9 +62,14 @@ data class ClientInfo(
     val downBytes: Long,
     val upBytes: Long,
     val activeConnections: Int,
-    val blocked: Boolean
+    val blocked: Boolean,
+    val heartbeatAtMillis: Long = 0L,
+    val byeAtMillis: Long = 0L
 ) {
-    fun isActive(nowMillis: Long): Boolean = activeConnections > 0 || nowMillis - lastSeenMillis < 30_000L
+    /** Relay phones send heartbeats, so they are tracked precisely; other devices are judged by recent activity. */
+    fun isActive(nowMillis: Long): Boolean =
+        if (heartbeatAtMillis > 0) byeAtMillis < heartbeatAtMillis && nowMillis - heartbeatAtMillis < 12_000L
+        else activeConnections > 0 || nowMillis - lastSeenMillis < 30_000L
 }
 
 data class UpstreamState(
@@ -84,7 +93,7 @@ data class AppSettings(
     val dynamicColor: Boolean = true,
     val accentIndex: Int = -1,
     val mode: ConnectionMode = ConnectionMode.WIFI_REPEATER,
-    val downstream: DownstreamType = DownstreamType.WIFI_DIRECT,
+    val downstream: DownstreamType = DownstreamType.AUTO,
     val proxyPort: Int = 8282,
     val autoChecks: Boolean = false,
     val sessionTimeoutMin: Int = 0,
@@ -93,5 +102,6 @@ data class AppSettings(
     val confirmStop: Boolean = true,
     val routeThroughVpn: Boolean = false,
     val speedUnit: SpeedUnit = SpeedUnit.AUTO,
-    val saveHistory: Boolean = true
+    val saveHistory: Boolean = true,
+    val autoConnect: Boolean = true
 )

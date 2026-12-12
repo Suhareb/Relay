@@ -91,7 +91,6 @@ fun RelayRoot() {
             ) {
                 composable(Dest.HOME.route) {
                     HomeScreen(
-                        onOpenSettings = { nav.navigate(Dest.SETTINGS.route) { launchSingleTop = true } },
                         onOpenConnect = { nav.navigate(Dest.CONNECT.route) { launchSingleTop = true } },
                         onOpenClient = { nav.navigate(Dest.CLIENT.route) { launchSingleTop = true } }
                     )

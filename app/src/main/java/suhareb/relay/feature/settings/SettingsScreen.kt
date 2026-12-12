@@ -10,7 +10,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -63,16 +71,18 @@ data class SettingsUi(
     val settings: AppSettings = AppSettings(),
     val sharingActive: Boolean = false,
     val vpnActive: Boolean = false,
-    val historyCount: Int = 0
+    val historyCount: Int = 0,
+    val savedPassword: String? = null
 )
 
 class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     val ui: StateFlow<SettingsUi> = combine(
-        c.settings.settings, c.sharing.state, c.upstreamMonitor.vpnActive(), c.history.entries
-    ) { s, sharing, vpn, h -> SettingsUi(s, sharing.isRunning, vpn, h.size) }
+        c.settings.settings, c.sharing.state, c.upstreamMonitor.vpnActive(), c.history.entries, c.settings.savedPassword
+    ) { s, sharing, vpn, h, pw -> SettingsUi(s, sharing.isRunning, vpn, h.size, pw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUi())
 
     fun update(block: MutablePreferences.() -> Unit) { viewModelScope.launch { c.settings.update(block) } }
+    fun savePassword(password: String?) { viewModelScope.launch { c.settings.setPassword(password) } }
     fun clearHistory() { viewModelScope.launch { c.history.clear() } }
 }
 
@@ -153,6 +163,10 @@ fun SettingsScreen() {
                     "Connection checks", s.autoChecks, { v -> vm.update { this[Keys.AUTO_CHECKS] = v } },
                     subtitle = "Measure latency every 15 s by opening a connection to 1.1.1.1. This is the only traffic Relay creates itself."
                 )
+                SwitchRow(
+                    "Auto-connect to Relay networks", s.autoConnect, { v -> vm.update { this[Keys.AUTO_CONNECT] = v } },
+                    subtitle = "When this phone joins a Wi-Fi network shared by another Relay, start the VPN automatically. Relay briefly checks the network\u2019s gateway."
+                )
                 Text("Session timeout", style = MaterialTheme.typography.bodyLarge)
                 ChoiceChips(listOf(0 to "Off", 30 to "30 min", 60 to "1 h", 120 to "2 h"), s.sessionTimeoutMin) { v ->
                     vm.update { this[Keys.TIMEOUT] = v }
@@ -176,11 +190,7 @@ fun SettingsScreen() {
             SettingsCard {
                 SwitchRow("Show password by default", s.showPassword, { v -> vm.update { this[Keys.SHOW_PASSWORD] = v } })
                 SwitchRow("Confirm before stopping", s.confirmStop, { v -> vm.update { this[Keys.CONFIRM_STOP] = v } })
-                Text("Passwords", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Android generates a new random WPA2 password every time sharing starts. Relay never saves it or writes it to logs.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                PasswordSetting(ui.savedPassword, ui.sharingActive) { vm.savePassword(it) }
                 Text("VPN status", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     if (ui.vpnActive) {
@@ -226,5 +236,33 @@ fun SettingsScreen() {
 private fun SettingsCard(content: @Composable () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    }
+}
+
+@Composable
+private fun PasswordSetting(saved: String?, locked: Boolean, onSave: (String?) -> Unit) {
+    var text by remember(saved) { mutableStateOf(saved.orEmpty()) }
+    var visible by remember { mutableStateOf(false) }
+    val valid = text.length in 8..63 && text.all { it.code in 32..126 }
+    Text("Sharing password", style = MaterialTheme.typography.bodyLarge)
+    Text(
+        "Set it once and Relay reuses it every time (Wi-Fi Direct, Android 10+). Leave it unset for a new random password each session. Stored encrypted with the Android Keystore and never logged. Local-only and system hotspots always use Android\u2019s own password.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    OutlinedTextField(
+        value = text, onValueChange = { text = it.take(63) },
+        label = { Text("Password (8\u201363 characters)") },
+        singleLine = true, enabled = !locked, isError = text.isNotEmpty() && !valid,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, "Show or hide password")
+            }
+        },
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { onSave(text) }, enabled = valid && !locked && text != saved) { Text("Save") }
+        OutlinedButton(onClick = { text = ""; onSave(null) }, enabled = saved != null && !locked) { Text("Use random") }
     }
 }

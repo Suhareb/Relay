@@ -51,6 +51,7 @@ dependencies {
     implementation(libs.compose.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.zxing.core)
+    implementation(libs.zxing.embedded)
 
     testImplementation(libs.junit)
 

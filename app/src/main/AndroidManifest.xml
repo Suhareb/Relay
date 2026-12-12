@@ -45,11 +45,13 @@
         <service
             android:name=".service.SharingService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="true" />
 
         <service
             android:name=".vpn.RelayVpnService"
             android:exported="false"
+            android:stopWithTask="true"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
                 <action android:name="android.net.VpnService" />

@@ -15,6 +15,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val container = (application as RelayApp).container
+        if (savedInstanceState == null && !container.sharing.state.value.isRunning) {
+            suhareb.relay.core.network.WifiDirectProvider.cleanupStaleGroup(this)
+        }
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle(AppSettings())
             CompositionLocalProvider(LocalContainer provides container) {

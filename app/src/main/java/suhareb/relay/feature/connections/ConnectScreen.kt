@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +47,7 @@ import suhareb.relay.core.designsystem.InfoBanner
 import suhareb.relay.core.designsystem.ScreenScaffold
 import suhareb.relay.core.designsystem.SectionHeader
 import suhareb.relay.core.designsystem.rememberCopier
+import suhareb.relay.core.util.RelayLink
 import suhareb.relay.core.util.WifiQr
 import suhareb.relay.core.util.qrBitmap
 import suhareb.relay.domain.AppSettings
@@ -72,7 +74,7 @@ fun ConnectScreen(onBack: () -> Unit) {
     var showPassword by remember(settings.showPassword) { mutableStateOf(settings.showPassword) }
     var manualOpen by remember { mutableStateOf(false) }
     var expandedOs by remember { mutableStateOf<String?>(null) }
-    var qrProxy by remember { mutableStateOf(false) }
+    var qrMode by remember { mutableIntStateOf(0) }
 
     ScreenScaffold("Connect devices", onBack = onBack) {
         if (state.status != SharingStatus.ACTIVE || net == null || host == null) {
@@ -85,18 +87,27 @@ fun ConnectScreen(onBack: () -> Unit) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
                 Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val payload = if (qrProxy || wifiPayload == null) "http://$proxyText" else wifiPayload
+                    val mode = if (qrMode == 1 && wifiPayload == null) 0 else qrMode
+                    val payload = when (mode) {
+                        0 -> RelayLink.payload(net.ssid, net.password, host, port)
+                        1 -> wifiPayload ?: "http://$proxyText"
+                        else -> "http://$proxyText"
+                    }
                     val bitmap = remember(payload) { qrBitmap(payload) }
                     Image(bitmap.asImageBitmap(), contentDescription = "QR code", modifier = Modifier.size(220.dp))
-                    if (wifiPayload != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            androidx.compose.material3.FilterChip(selected = !qrProxy, onClick = { qrProxy = false }, label = { Text("Wi-Fi network") })
-                            androidx.compose.material3.FilterChip(selected = qrProxy, onClick = { qrProxy = true }, label = { Text("Proxy address") })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.FilterChip(selected = mode == 0, onClick = { qrMode = 0 }, label = { Text("Relay app") })
+                        if (wifiPayload != null) {
+                            androidx.compose.material3.FilterChip(selected = mode == 1, onClick = { qrMode = 1 }, label = { Text("Wi-Fi") })
                         }
+                        androidx.compose.material3.FilterChip(selected = mode == 2, onClick = { qrMode = 2 }, label = { Text("Proxy") })
                     }
                     Text(
-                        if (qrProxy || wifiPayload == null) "Contains the proxy address only."
-                        else "Scanning joins the Wi-Fi network. You still need to set the proxy afterwards.",
+                        when (mode) {
+                            0 -> "Scan with Relay on another Android phone (Home \u2192 Receive through another Relay). It joins the network and tunnels every app automatically."
+                            1 -> "Any camera app can scan this to join the Wi-Fi. The proxy still has to be set afterwards."
+                            else -> "Contains the proxy address only."
+                        },
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

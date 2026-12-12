@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.CoroutineScope
@@ -13,44 +14,68 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.InetAddress
+import java.net.Socket
 
 /**
  * Receiver side: tunnels every app on this phone through another phone's Relay proxy.
- * Only TCP and DNS can be carried (see [TunEngine]).
+ * Only TCP and DNS can be carried (see [TunEngine]). The tunnel is torn down as soon as the
+ * sharing phone stops answering or its Wi-Fi disappears.
  */
 class RelayVpnService : VpnService() {
+    private class UserCancelled : Exception()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var engine: TunEngine? = null
     @Volatile private var tun: ParcelFileDescriptor? = null
+    @Volatile private var pendingFailure: String? = null
+    @Volatile private var cancelled = false
     private var worker: Thread? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        current = this
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            engine?.stop()
-            if (worker?.isAlive != true) stopSelf()
+            requestStop()
             return START_NOT_STICKY
         }
         if (worker?.isAlive == true) return START_NOT_STICKY
         val host = intent?.getStringExtra(EXTRA_HOST).orEmpty()
         val port = intent?.getIntExtra(EXTRA_PORT, 8282) ?: 8282
+        cancelled = false
+        pendingFailure = null
         ClientVpn.status.value = ClientVpnStatus(ClientVpnState.CONNECTING, host, port)
         worker = Thread({ runTunnel(host, port) }, "relay-vpn").also { it.start() }
         return START_NOT_STICKY
     }
 
+    fun requestStop() {
+        cancelled = true
+        engine?.stop()
+        if (worker?.isAlive != true) stopSelf()
+    }
+
     private fun runTunnel(host: String, port: Int) {
         var failure: String? = null
         var statsJob: Job? = null
+        var monitorJob: Job? = null
+        var wifiCallback: ConnectivityManager.NetworkCallback? = null
+        var newSocketRef: (() -> Socket)? = null
+        val cm = getSystemService(ConnectivityManager::class.java)
         try {
             val hostAddr = InetAddress.getByName(host)
-            val wifi = findWifiNetwork(hostAddr)
+            val wifi = JoinedNetwork.network ?: findWifiNetwork(hostAddr)
                 ?: throw IOException("This phone isn\u2019t connected to the sharing Wi-Fi network.")
             val newSocket = { wifi.socketFactory.createSocket() }
+            newSocketRef = newSocket
 
             // Prove the proxy and its internet connection work before touching the system VPN.
             try {
@@ -58,6 +83,7 @@ class RelayVpnService : VpnService() {
             } catch (e: IOException) {
                 throw IOException("Couldn\u2019t reach the Relay proxy at $host:$port. Make sure the other phone is sharing and you are on its Wi-Fi.")
             }
+            if (cancelled) throw UserCancelled()
 
             val builder = Builder()
                 .setSession("Relay")
@@ -75,6 +101,7 @@ class RelayVpnService : VpnService() {
             engine = eng
             val startedAt = System.currentTimeMillis()
             ClientVpn.status.value = ClientVpnStatus(ClientVpnState.CONNECTED, host, port, null, 0, 0, 0, startedAt)
+
             statsJob = scope.launch {
                 while (true) {
                     delay(1000)
@@ -83,19 +110,67 @@ class RelayVpnService : VpnService() {
                     )
                 }
             }
+
+            // Heartbeat: also tells the host phone that this device is present. Three misses = host is gone.
+            monitorJob = scope.launch(Dispatchers.IO) {
+                var misses = 0
+                while (isActive) {
+                    delay(3000)
+                    val alive = try {
+                        relayRequest(newSocket, host, port, "/__relay/ping", 2500)
+                        true
+                    } catch (e: IOException) {
+                        false
+                    }
+                    if (alive) misses = 0
+                    else if (++misses >= 3) {
+                        pendingFailure = "The sharing phone disconnected."
+                        eng.stop()
+                        break
+                    }
+                }
+            }
+
+            // Wi-Fi joined from Android's settings: react immediately when it drops.
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    if (network == wifi) {
+                        pendingFailure = "The sharing Wi-Fi network disconnected."
+                        eng.stop()
+                    }
+                }
+            }
+            wifiCallback = callback
+            try {
+                cm.registerNetworkCallback(
+                    NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback
+                )
+            } catch (_: Exception) {
+                wifiCallback = null
+            }
+
             eng.run() // blocks until disconnected
+        } catch (e: UserCancelled) {
+            failure = null
         } catch (e: IOException) {
             failure = e.message ?: "Connection failed."
         } catch (e: Exception) {
             failure = "Unexpected error (${e.javaClass.simpleName})."
         } finally {
+            val reason = failure ?: pendingFailure
             statsJob?.cancel()
+            monitorJob?.cancel()
+            wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+            if (reason == null) {
+                // clean disconnect: tell the host right away so its device list updates
+                newSocketRef?.let { ns -> try { relayRequest(ns, host, port, "/__relay/bye", 1000) } catch (_: IOException) {} }
+            }
             engine?.stop()
             engine = null
             try { tun?.close() } catch (_: IOException) {}
             tun = null
             ClientVpn.status.value =
-                if (failure != null) ClientVpnStatus(ClientVpnState.ERROR, host, port, failure)
+                if (reason != null) ClientVpnStatus(ClientVpnState.ERROR, host, port, reason)
                 else ClientVpnStatus(ClientVpnState.IDLE, host, port)
             stopSelf()
         }
@@ -119,9 +194,17 @@ class RelayVpnService : VpnService() {
         super.onRevoke()
     }
 
+    /** Swiping Relay away from recents must not leave a VPN behind. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        requestStop()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        cancelled = true
         engine?.stop()
         scope.cancel()
+        if (current === this) current = null
         super.onDestroy()
     }
 
@@ -130,14 +213,20 @@ class RelayVpnService : VpnService() {
         private const val EXTRA_HOST = "host"
         private const val EXTRA_PORT = "port"
 
-        fun start(context: Context, host: String, port: Int) {
+        @Volatile private var current: RelayVpnService? = null
+
+        /** Returns false if Android would not let us start the service right now (app in background). */
+        fun start(context: Context, host: String, port: Int): Boolean = try {
             context.startService(
                 Intent(context, RelayVpnService::class.java).putExtra(EXTRA_HOST, host).putExtra(EXTRA_PORT, port)
             )
+            true
+        } catch (e: Exception) {
+            false
         }
 
-        fun stop(context: Context) {
-            context.startService(Intent(context, RelayVpnService::class.java).setAction(ACTION_STOP))
+        fun stop(@Suppress("UNUSED_PARAMETER") context: Context) {
+            current?.requestStop()
         }
     }
 }

@@ -113,6 +113,8 @@ class SharingController(
         _proxyErrors.value = emptyList()
         _state.value = SharingState(SharingStatus.STARTING, prefs.mode, proxyPort = prefs.proxyPort)
 
+        val savedPassword = settings.savedPassword.first()
+        var fallbackNote: String? = null
         var provider: DownstreamProvider? = null
         var failure: String? = null
         var startedAt = 0L
@@ -137,9 +139,27 @@ class SharingController(
                         else "No mobile data connection. Turn on mobile data and try again."
                     )
 
-                val p = createProvider(prefs.downstream)
-                provider = p
-                val net = p.start()
+                val chain = if (prefs.downstream == DownstreamType.AUTO) capabilities.usable(prefs.mode) else listOf(prefs.downstream)
+                var found: DownstreamNetwork? = null
+                var lastError: DownstreamException? = null
+                var firstFailure: String? = null
+                for (type in chain) {
+                    val p = createProvider(type, savedPassword)
+                    provider = p
+                    try {
+                        found = p.start()
+                        if (firstFailure != null) {
+                            fallbackNote = "$firstFailure Relay used ${type.label} instead."
+                        }
+                        break
+                    } catch (e: DownstreamException) {
+                        lastError = e
+                        p.stop()
+                        provider = null
+                        if (firstFailure == null) firstFailure = "${type.label} couldn\u2019t start (${e.message})"
+                    }
+                }
+                val net = found ?: throw (lastError ?: DownstreamException("No sharing method is available on this phone."))
 
                 val server = ProxyServer(
                     port = prefs.proxyPort,
@@ -152,7 +172,7 @@ class SharingController(
                 startedAt = System.currentTimeMillis()
                 _state.value = SharingState(
                     SharingStatus.ACTIVE, prefs.mode, net, prefs.proxyPort, startedAt, null,
-                    buildWarnings(prefs, upstreamState.value, net)
+                    buildWarnings(prefs, upstreamState.value, net, savedPassword, fallbackNote)
                 )
 
                 launch { sample(server) }
@@ -195,14 +215,24 @@ class SharingController(
         }
     }
 
-    private fun createProvider(type: DownstreamType): DownstreamProvider = when (type) {
-        DownstreamType.WIFI_DIRECT -> WifiDirectProvider(context)
+    private fun createProvider(type: DownstreamType, password: String?): DownstreamProvider = when (type) {
+        DownstreamType.AUTO -> error("Automatic is resolved before a provider is created")
+        DownstreamType.WIFI_DIRECT -> WifiDirectProvider(context, password)
         DownstreamType.LOCAL_ONLY_HOTSPOT -> LocalOnlyHotspotProvider(context)
         DownstreamType.SYSTEM_HOTSPOT -> SystemHotspotProvider()
     }
 
-    private fun buildWarnings(prefs: AppSettings, upstream: UpstreamState, net: DownstreamNetwork): List<String> {
+    private fun buildWarnings(
+        prefs: AppSettings, upstream: UpstreamState, net: DownstreamNetwork, savedPassword: String?, fallbackNote: String?
+    ): List<String> {
         val warnings = mutableListOf<String>()
+        fallbackNote?.let { warnings += it }
+        if (savedPassword != null && net.type != DownstreamType.WIFI_DIRECT) {
+            warnings += "Your saved password only works with Wi-Fi Direct. This network uses a password chosen by Android."
+        }
+        if (savedPassword != null && net.type == DownstreamType.WIFI_DIRECT && android.os.Build.VERSION.SDK_INT < 29) {
+            warnings += "Android 9 and older can\u2019t use a custom Wi-Fi Direct password, so a random one was used."
+        }
         val vpn = upstreamMonitor.isVpnActive()
         if (vpn && !prefs.routeThroughVpn) {
             warnings += "A VPN is active on this phone, but shared traffic does not use it. Turn on \"Route through VPN\" in Settings if you want it to."
