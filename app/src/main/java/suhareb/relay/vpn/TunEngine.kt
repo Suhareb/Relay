@@ -1,5 +1,6 @@
 package suhareb.relay.vpn
 
+import suhareb.relay.core.util.SmallStackFactory
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -10,6 +11,9 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -54,29 +58,30 @@ private fun checksum(b: ByteArray, off: Int, len: Int, initial: Long): Int {
 
 private val ipId = AtomicInteger()
 
-private fun buildIp(proto: Int, src: ByteArray, dst: ByteArray, payloadLen: Int): ByteArray {
-    val total = 20 + payloadLen
-    val p = ByteArray(total)
-    p[0] = 0x45
+private fun writeIp(p: ByteArray, proto: Int, src: ByteArray, dst: ByteArray, total: Int) {
+    p[0] = 0x45; p[1] = 0
     put16(p, 2, total)
     put16(p, 4, ipId.incrementAndGet() and 0xffff)
     put16(p, 6, 0x4000)
     p[8] = 64
     p[9] = proto.toByte()
+    p[10] = 0; p[11] = 0
     System.arraycopy(src, 0, p, 12, 4)
     System.arraycopy(dst, 0, p, 16, 4)
     put16(p, 10, checksum(p, 0, 20, 0))
-    return p
 }
 
-private fun buildTcp(
-    src: ByteArray, dst: ByteArray, sport: Int, dport: Int, seq: Long, ack: Long, flags: Int, window: Int,
+/** Writes a TCP/IPv4 packet into [p] (a reusable buffer) and returns its length. */
+private fun writeTcp(
+    p: ByteArray, src: ByteArray, dst: ByteArray, sport: Int, dport: Int, seq: Long, ack: Long, flags: Int, window: Int,
     payload: ByteArray?, poff: Int, plen: Int, mssOpt: Int?
-): ByteArray {
+): Int {
     val optLen = if (mssOpt != null) 4 else 0
     val tcpLen = 20 + optLen + plen
-    val p = buildIp(6, src, dst, tcpLen)
+    val total = 20 + tcpLen
+    writeIp(p, 6, src, dst, total)
     val t = 20
+    java.util.Arrays.fill(p, t, t + 20 + optLen, 0.toByte())
     put16(p, t, sport); put16(p, t + 2, dport)
     put32(p, t + 4, seq and M); put32(p, t + 8, ack and M)
     p[t + 12] = (((20 + optLen) / 4) shl 4).toByte()
@@ -86,12 +91,13 @@ private fun buildTcp(
     if (plen > 0 && payload != null) System.arraycopy(payload, poff, p, t + 20 + optLen, plen)
     val init = 6L + tcpLen + u16(src, 0) + u16(src, 2) + u16(dst, 0) + u16(dst, 2)
     put16(p, t + 16, checksum(p, t, tcpLen, init))
-    return p
+    return total
 }
 
 private fun buildUdp(src: ByteArray, dst: ByteArray, sport: Int, dport: Int, payload: ByteArray): ByteArray {
     val ulen = 8 + payload.size
-    val p = buildIp(17, src, dst, ulen)
+    val p = ByteArray(20 + ulen)
+    writeIp(p, 17, src, dst, p.size)
     put16(p, 20, sport); put16(p, 22, dport); put16(p, 24, ulen); put16(p, 26, 0) // 0 = no checksum (legal for IPv4)
     System.arraycopy(payload, 0, p, 28, payload.size)
     return p
@@ -144,6 +150,9 @@ fun openProxyTunnel(newSocket: () -> Socket, proxyHost: String, proxyPort: Int, 
  * - Every TCP connection from any app becomes an HTTP CONNECT tunnel through the Relay proxy.
  * - DNS (UDP port 53) is forwarded as DNS-over-TCP through the same proxy.
  * - Other UDP, ICMP and IPv6 are not carried (an HTTP proxy cannot carry them).
+ *
+ * Resource use: one (small-stack) reader thread per open connection; writes to the proxy are drained by a
+ * small shared pool; outgoing packets are built in one reusable buffer; flows are looked up by a numeric key.
  */
 class TunEngine(
     private val tunIn: InputStream,
@@ -157,9 +166,13 @@ class TunEngine(
     val activeFlows: Int get() = flows.size
 
     @Volatile private var running = true
-    private val flows = ConcurrentHashMap<String, TcpFlow>()
-    private val pool = Executors.newCachedThreadPool()
+    private val flows = ConcurrentHashMap<Long, TcpFlow>()
+    private val pool = Executors.newCachedThreadPool(SmallStackFactory("relay-tun"))
+    private val writePool = ThreadPoolExecutor(
+        16, 16, 30, TimeUnit.SECONDS, LinkedBlockingQueue(), SmallStackFactory("relay-tun-w")
+    ).apply { allowCoreThreadTimeOut(true) }
     private val tunLock = Any()
+    private val outBuf = ByteArray(2048)
     private val dnsCache = ConcurrentHashMap<String, Pair<ByteArray, Long>>()
     private val rnd = SecureRandom()
 
@@ -186,6 +199,7 @@ class TunEngine(
         flows.values.forEach { it.close() }
         flows.clear()
         pool.shutdownNow()
+        writePool.shutdownNow()
         try { tunIn.close() } catch (_: IOException) {}
     }
 
@@ -212,15 +226,13 @@ class TunEngine(
         val total = u16(buf, 2)
         if (ihl < 20 || total > n || total < ihl) return
         if ((u16(buf, 6) and 0x3fff) != 0) return // fragments are not supported
-        val src = buf.copyOfRange(12, 16)
-        val dst = buf.copyOfRange(16, 20)
         when (buf[9].toInt() and 0xff) {
-            6 -> handleTcp(buf, ihl, total, src, dst)
-            17 -> handleUdp(buf, ihl, total, src, dst)
+            6 -> handleTcp(buf, ihl, total)
+            17 -> handleUdp(buf, ihl, total)
         }
     }
 
-    private fun handleTcp(buf: ByteArray, th: Int, len: Int, src: ByteArray, dst: ByteArray) {
+    private fun handleTcp(buf: ByteArray, th: Int, len: Int) {
         if (len < th + 20) return
         val sport = u16(buf, th)
         val dport = u16(buf, th + 2)
@@ -232,7 +244,7 @@ class TunEngine(
         val payloadStart = th + off
         val payloadLen = len - payloadStart
         if (off < 20 || payloadLen < 0) return
-        val key = "$sport:${ipString(dst)}:$dport"
+        val key = u32(buf, 16) or (dport.toLong() shl 32) or (sport.toLong() shl 48)
         var flow = flows[key]
 
         if ((flags and RST) != 0) { flow?.close(); return }
@@ -251,24 +263,28 @@ class TunEngine(
                     if (kind == 2 && l == 4 && i + 3 < payloadStart) mss = minOf(mss, u16(buf, i + 2))
                     i += l
                 }
-                flow = TcpFlow(key, src, sport, dst, dport, seq, mss.coerceAtLeast(536))
+                flow = TcpFlow(
+                    key, buf.copyOfRange(12, 16), sport, buf.copyOfRange(16, 20), dport, seq, mss.coerceAtLeast(536)
+                )
                 flows[key] = flow
                 flow.start()
             }
             return
         }
+        if (flow == null) return
         val data = if (payloadLen > 0) buf.copyOfRange(payloadStart, payloadStart + payloadLen) else EMPTY
-        flow?.onPacket(seq, ack, flags, win, data)
+        flow.onPacket(seq, ack, flags, win, data)
     }
 
-    private fun handleUdp(buf: ByteArray, uh: Int, len: Int, src: ByteArray, dst: ByteArray) {
+    private fun handleUdp(buf: ByteArray, uh: Int, len: Int) {
         if (len < uh + 8) return
+        if (u16(buf, uh + 2) != 53) return
         val sport = u16(buf, uh)
-        val dport = u16(buf, uh + 2)
-        if (dport != 53) return
         val payloadLen = minOf(u16(buf, uh + 4), len - uh) - 8
         if (payloadLen < 12) return
         val query = buf.copyOfRange(uh + 8, uh + 8 + payloadLen)
+        val src = buf.copyOfRange(12, 16)
+        val dst = buf.copyOfRange(16, 20)
         try {
             pool.execute { resolveDns(query, src, sport, dst) }
         } catch (_: Exception) {
@@ -309,7 +325,7 @@ class TunEngine(
     }
 
     private inner class TcpFlow(
-        val key: String,
+        val key: Long,
         val cIp: ByteArray,
         val cPort: Int,
         val sIp: ByteArray,
@@ -332,6 +348,7 @@ class TunEngine(
         @Volatile private var remote: Socket? = null
         private val queue = LinkedBlockingQueue<ByteArray>()
         private val queued = AtomicInteger()
+        private val draining = AtomicBoolean(false)
 
         fun start() {
             try {
@@ -346,7 +363,10 @@ class TunEngine(
         private fun sendTcp(flags: Int, seq: Long, ack: Long, payload: ByteArray?, off: Int, len: Int, mssOpt: Int?) {
             val w = window()
             lowWindow = w < 8192
-            tunWrite(buildTcp(sIp, cIp, sPort, cPort, seq, ack, flags, w, payload, off, len, mssOpt))
+            synchronized(tunLock) {
+                val n = writeTcp(outBuf, sIp, cIp, sPort, cPort, seq, ack, flags, w, payload, off, len, mssOpt)
+                try { tunOut.write(outBuf, 0, n) } catch (_: IOException) {}
+            }
         }
 
         private fun sendAck() = sendTcp(ACK, sndNxt, rcvNxt, null, 0, 0, null)
@@ -358,7 +378,6 @@ class TunEngine(
                     if (closed) { s.close(); return }
                     remote = s
                 }
-                pool.execute { writerLoop(s) }
                 synchronized(lock) {
                     sendTcp(SYN or ACK, isn, rcvNxt, null, 0, 0, MAX_MSS)
                     sndNxt = (isn + 1) and M
@@ -411,17 +430,33 @@ class TunEngine(
             }
         }
 
-        private fun writerLoop(s: Socket) {
+        /** Writes queued client data to the proxy. Runs on the shared pool and ends when the queue is empty. */
+        private fun scheduleDrain() {
+            if (draining.compareAndSet(false, true)) {
+                try {
+                    writePool.execute { drain() }
+                } catch (_: Exception) {
+                    draining.set(false)
+                    close()
+                }
+            }
+        }
+
+        private fun drain() {
             try {
-                val out = s.getOutputStream()
                 while (true) {
-                    val d = queue.take()
+                    val d = queue.poll()
+                    if (d == null) {
+                        draining.set(false)
+                        if (queue.isEmpty() || !draining.compareAndSet(false, true)) return
+                        continue
+                    }
+                    val s = remote ?: return
                     if (d === EOF) {
                         try { s.shutdownOutput() } catch (_: IOException) {}
                         return
                     }
-                    out.write(d)
-                    out.flush()
+                    s.getOutputStream().write(d)
                     totalUp.addAndGet(d.size.toLong())
                     val q = queued.addAndGet(-d.size)
                     if (lowWindow && q < 16384) {
@@ -430,7 +465,6 @@ class TunEngine(
                 }
             } catch (_: IOException) {
                 close()
-            } catch (_: InterruptedException) {
             }
         }
 
@@ -454,6 +488,7 @@ class TunEngine(
                 var ackNeeded = false
                 var d = data
                 var s = seq
+                var enqueued = false
                 if (d.isNotEmpty()) {
                     val behind = (rcvNxt - s) and M
                     if (behind in 1L..0x7FFFFFFFL) {
@@ -469,14 +504,17 @@ class TunEngine(
                         queued.addAndGet(d.size)
                         queue.add(d)
                         rcvNxt = (rcvNxt + d.size) and M
+                        enqueued = true
                     }
                 }
                 if ((flags and FIN) != 0 && !finRecv && ((seq + data.size) and M) == rcvNxt) {
                     finRecv = true
                     rcvNxt = (rcvNxt + 1) and M
                     queue.add(EOF)
+                    enqueued = true
                     ackNeeded = true
                 }
+                if (enqueued) scheduleDrain()
                 if (ackNeeded) sendAck()
                 if (finRecv && finSent && sndUna == sndNxt) remove = true
             }
@@ -490,7 +528,6 @@ class TunEngine(
                 lock.notifyAll()
             }
             flows.remove(key, this)
-            queue.add(EOF)
             try { remote?.close() } catch (_: IOException) {}
         }
     }

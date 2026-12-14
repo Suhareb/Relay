@@ -68,7 +68,7 @@ data class ClientInfo(
 ) {
     /** Relay phones send heartbeats, so they are tracked precisely; other devices are judged by recent activity. */
     fun isActive(nowMillis: Long): Boolean =
-        if (heartbeatAtMillis > 0) byeAtMillis < heartbeatAtMillis && nowMillis - heartbeatAtMillis < 12_000L
+        if (heartbeatAtMillis > 0) byeAtMillis < heartbeatAtMillis && nowMillis - heartbeatAtMillis < 15_000L
         else activeConnections > 0 || nowMillis - lastSeenMillis < 30_000L
 }
 

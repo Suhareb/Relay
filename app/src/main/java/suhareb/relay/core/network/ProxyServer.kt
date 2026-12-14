@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import suhareb.relay.core.util.SmallStackFactory
 
 /** Where the proxy sends its outbound traffic (normally a specific Android [android.net.Network]). */
 interface Upstream {
@@ -182,7 +183,7 @@ class ProxyServer(
     /** Last few connection problems, without destinations or credentials. */
     val errors = MutableStateFlow<List<String>>(emptyList())
 
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = Executors.newCachedThreadPool(SmallStackFactory("relay-proxy"))
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
     private val openSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     @Volatile private var server: ServerSocket? = null

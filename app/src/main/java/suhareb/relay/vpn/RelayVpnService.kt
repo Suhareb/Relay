@@ -104,7 +104,7 @@ class RelayVpnService : VpnService() {
 
             statsJob = scope.launch {
                 while (true) {
-                    delay(1000)
+                    delay(2000)
                     ClientVpn.status.value = ClientVpn.status.value.copy(
                         downBytes = eng.totalDown.get(), upBytes = eng.totalUp.get(), activeFlows = eng.activeFlows
                     )
@@ -115,7 +115,7 @@ class RelayVpnService : VpnService() {
             monitorJob = scope.launch(Dispatchers.IO) {
                 var misses = 0
                 while (isActive) {
-                    delay(3000)
+                    delay(5000)
                     val alive = try {
                         relayRequest(newSocket, host, port, "/__relay/ping", 2500)
                         true
