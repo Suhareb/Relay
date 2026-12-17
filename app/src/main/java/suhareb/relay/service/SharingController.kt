@@ -27,6 +27,8 @@ import suhareb.relay.domain.SharingStatus
 import suhareb.relay.domain.TrafficSample
 import suhareb.relay.domain.TrafficTotals
 import suhareb.relay.domain.UpstreamState
+import suhareb.relay.vpn.ClientVpn
+import suhareb.relay.vpn.ClientVpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +121,10 @@ class SharingController(
         var failure: String? = null
         var startedAt = 0L
         try {
+            val receiving = ClientVpn.status.value.state
+            if (receiving == ClientVpnState.CONNECTING || receiving == ClientVpnState.CONNECTED) {
+                throw DownstreamException("This phone is receiving from another Relay. Disconnect it first.")
+            }
             capabilities.check(prefs.mode, prefs.downstream).firstOrNull { it.blocking }
                 ?.let { throw DownstreamException(it.message) }
 

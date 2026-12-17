@@ -12,6 +12,8 @@ import suhareb.relay.domain.SharingState
 import suhareb.relay.domain.TrafficSample
 import suhareb.relay.domain.TrafficTotals
 import suhareb.relay.domain.UpstreamState
+import suhareb.relay.vpn.ClientVpn
+import suhareb.relay.vpn.ClientVpnState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,7 +33,8 @@ data class HomeUi(
     val totals: TrafficTotals = TrafficTotals(),
     val clients: List<ClientInfo> = emptyList(),
     val settings: AppSettings = AppSettings(),
-    val issues: List<CapabilityIssue> = emptyList()
+    val issues: List<CapabilityIssue> = emptyList(),
+    val receiving: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -53,9 +56,14 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         combine(live, c.sharing.upstream, idleUpstream, c.settings.settings) { l, up, idle, settings ->
             l.copy(upstream = if (l.sharing.isRunning) up else idle, settings = settings)
         },
-        refresh
-    ) { base, _ ->
-        base.copy(issues = c.capabilities.check(base.settings.mode, base.settings.downstream))
+        ClientVpn.status, ClientVpn.samples, refresh
+    ) { base, cs, clientSamples, _ ->
+        val receiving = cs.state == ClientVpnState.CONNECTED
+        base.copy(
+            issues = c.capabilities.check(base.settings.mode, base.settings.downstream),
+            receiving = receiving,
+            samples = if (receiving) clientSamples else base.samples
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUi())
 
     fun refresh() { refresh.value += 1 }

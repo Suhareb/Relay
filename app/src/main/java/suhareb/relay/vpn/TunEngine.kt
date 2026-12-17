@@ -2,6 +2,9 @@ package suhareb.relay.vpn
 
 import suhareb.relay.core.util.SmallStackFactory
 import java.io.DataInputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -25,6 +28,9 @@ private const val PSH = 0x08
 private const val ACK = 0x10
 private const val MAX_MSS = 1360
 private const val RCV_LIMIT = 256 * 1024
+private const val GLOBAL_INFLIGHT_MAX = 384 * 1024L
+private const val UDP_HEADER = 10
+private val CLIENT_IP = byteArrayOf(10, 8, 0, 2)
 private val EMPTY = ByteArray(0)
 private val EOF = ByteArray(0)
 
@@ -149,7 +155,10 @@ fun openProxyTunnel(newSocket: () -> Socket, proxyHost: String, proxyPort: Int, 
  *
  * - Every TCP connection from any app becomes an HTTP CONNECT tunnel through the Relay proxy.
  * - DNS (UDP port 53) is forwarded as DNS-over-TCP through the same proxy.
- * - Other UDP, ICMP and IPv6 are not carried (an HTTP proxy cannot carry them).
+ * - Other UDP (voice chat, games, QUIC) is wrapped and sent to the host phone's UDP relay (same port as the proxy).
+ * - ICMP and IPv6 are not carried.
+ * - Reliability toward the app: unacknowledged data is retransmitted (timeout and triple duplicate ACK) and the total
+ *   amount of data in flight across all connections is capped so the TUN queue never overflows.
  *
  * Resource use: one (small-stack) reader thread per open connection; writes to the proxy are drained by a
  * small shared pool; outgoing packets are built in one reusable buffer; flows are looked up by a numeric key.
@@ -159,7 +168,8 @@ class TunEngine(
     private val tunOut: OutputStream,
     private val proxyHost: String,
     private val proxyPort: Int,
-    private val newSocket: () -> Socket
+    private val newSocket: () -> Socket,
+    private val udpSocket: DatagramSocket? = null
 ) {
     val totalUp = AtomicLong()
     val totalDown = AtomicLong()
@@ -174,6 +184,8 @@ class TunEngine(
     private val tunLock = Any()
     private val outBuf = ByteArray(2048)
     private val dnsCache = ConcurrentHashMap<String, Pair<ByteArray, Long>>()
+    private val inflightTotal = AtomicLong()
+    private val proxyAddr: InetAddress by lazy { InetAddress.getByName(proxyHost) }
     private val rnd = SecureRandom()
 
     private fun openTunnel(host: String, port: Int) = openProxyTunnel(newSocket, proxyHost, proxyPort, host, port)
@@ -181,6 +193,8 @@ class TunEngine(
     /** Blocks, reading packets from the TUN device, until [stop] is called or the device closes. */
     fun run() {
         pool.execute { sweeper() }
+        pool.execute { retransmitLoop() }
+        udpSocket?.let { sock -> pool.execute { udpReceiver(sock) } }
         val buf = ByteArray(32767)
         try {
             while (running) {
@@ -200,6 +214,7 @@ class TunEngine(
         flows.clear()
         pool.shutdownNow()
         writePool.shutdownNow()
+        udpSocket?.close()
         try { tunIn.close() } catch (_: IOException) {}
     }
 
@@ -211,6 +226,37 @@ class TunEngine(
                 flows.values.filter { now - it.lastActive > 600_000 }.forEach { it.close() }
             }
         } catch (_: InterruptedException) {
+        }
+    }
+
+    private fun retransmitLoop() {
+        try {
+            while (running) {
+                Thread.sleep(250)
+                val now = System.currentTimeMillis()
+                for (f in flows.values) f.checkRetransmit(now)
+            }
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    private fun udpReceiver(sock: DatagramSocket) {
+        val buf = ByteArray(2048)
+        val pkt = DatagramPacket(buf, buf.size)
+        while (running) {
+            try {
+                pkt.setData(buf, 0, buf.size)
+                sock.receive(pkt)
+            } catch (_: IOException) {
+                break
+            }
+            if (pkt.length <= UDP_HEADER || buf[0] != 0x52.toByte() || buf[1] != 2.toByte()) continue
+            val appPort = u16(buf, 2)
+            val remoteIp = buf.copyOfRange(4, 8)
+            val remotePort = u16(buf, 8)
+            val payload = buf.copyOfRange(UDP_HEADER, pkt.length)
+            totalDown.addAndGet(payload.size.toLong())
+            tunWrite(buildUdp(remoteIp, CLIENT_IP, remotePort, appPort, payload))
         }
     }
 
@@ -278,16 +324,33 @@ class TunEngine(
 
     private fun handleUdp(buf: ByteArray, uh: Int, len: Int) {
         if (len < uh + 8) return
-        if (u16(buf, uh + 2) != 53) return
         val sport = u16(buf, uh)
+        val dport = u16(buf, uh + 2)
         val payloadLen = minOf(u16(buf, uh + 4), len - uh) - 8
-        if (payloadLen < 12) return
-        val query = buf.copyOfRange(uh + 8, uh + 8 + payloadLen)
-        val src = buf.copyOfRange(12, 16)
-        val dst = buf.copyOfRange(16, 20)
+        if (payloadLen <= 0) return
+        if (dport == 53) {
+            if (payloadLen < 12) return
+            val query = buf.copyOfRange(uh + 8, uh + 8 + payloadLen)
+            val src = buf.copyOfRange(12, 16)
+            val dst = buf.copyOfRange(16, 20)
+            try {
+                pool.execute { resolveDns(query, src, sport, dst) }
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val sock = udpSocket ?: return
+        if (payloadLen > 1400 || (buf[16].toInt() and 0xff) >= 224) return // too big for one Wi-Fi frame / multicast
+        val w = ByteArray(UDP_HEADER + payloadLen)
+        w[0] = 0x52; w[1] = 1
+        put16(w, 2, sport)
+        System.arraycopy(buf, 16, w, 4, 4)
+        put16(w, 8, dport)
+        System.arraycopy(buf, uh + 8, w, UDP_HEADER, payloadLen)
         try {
-            pool.execute { resolveDns(query, src, sport, dst) }
-        } catch (_: Exception) {
+            sock.send(DatagramPacket(w, w.size, proxyAddr, proxyPort))
+            totalUp.addAndGet(payloadLen.toLong())
+        } catch (_: IOException) {
         }
     }
 
@@ -324,6 +387,10 @@ class TunEngine(
         }
     }
 
+    private class Seg(val seq: Long, val data: ByteArray, val fin: Boolean) {
+        @Volatile var sentAt: Long = System.currentTimeMillis()
+    }
+
     private inner class TcpFlow(
         val key: Long,
         val cIp: ByteArray,
@@ -349,6 +416,10 @@ class TunEngine(
         private val queue = LinkedBlockingQueue<ByteArray>()
         private val queued = AtomicInteger()
         private val draining = AtomicBoolean(false)
+        private val unacked = java.util.ArrayDeque<Seg>()
+        private var inflight = 0
+        private var rtoTries = 0
+        private var dupAcks = 0
 
         fun start() {
             try {
@@ -397,7 +468,11 @@ class TunEngine(
                 while (!closed) {
                     val inflight = ((sndNxt - sndUna) and M).toInt()
                     val avail = cliWnd - inflight
-                    if (avail > 0) return avail
+                    if (avail > 0) {
+                        if (inflightTotal.get() < GLOBAL_INFLIGHT_MAX) return avail
+                        lock.wait(20) // many connections downloading at once: let ACKs drain first
+                        continue
+                    }
                     lock.wait(1000)
                 }
             }
@@ -417,7 +492,11 @@ class TunEngine(
                     lastActive = System.currentTimeMillis()
                     synchronized(lock) {
                         if (closed) return
-                        sendTcp(PSH or ACK, sndNxt, rcvNxt, buf, 0, n, null)
+                        val chunk = buf.copyOf(n)
+                        sendTcp(PSH or ACK, sndNxt, rcvNxt, chunk, 0, n, null)
+                        unacked.addLast(Seg(sndNxt, chunk, false))
+                        inflight += n
+                        inflightTotal.addAndGet(n.toLong())
                         sndNxt = (sndNxt + n) and M
                     }
                 }
@@ -472,6 +551,7 @@ class TunEngine(
             synchronized(lock) {
                 if (closed || finSent) return
                 sendTcp(FIN or ACK, sndNxt, rcvNxt, null, 0, 0, null)
+                unacked.addLast(Seg(sndNxt, EMPTY, true))
                 sndNxt = (sndNxt + 1) and M
                 finSent = true
             }
@@ -483,7 +563,15 @@ class TunEngine(
             synchronized(lock) {
                 if (!established || closed) return
                 cliWnd = win
-                if ((flags and ACK) != 0 && after(ack, sndUna) && !after(ack, sndNxt)) sndUna = ack
+                if ((flags and ACK) != 0) {
+                    if (after(ack, sndUna) && !after(ack, sndNxt)) {
+                        sndUna = ack
+                        releaseAcked(ack)
+                        dupAcks = 0
+                    } else if (ack == sndUna && data.isEmpty() && (flags and FIN) == 0 && unacked.isNotEmpty()) {
+                        if (++dupAcks == 3) resendHead(System.currentTimeMillis()) // fast retransmit
+                    }
+                }
                 lock.notifyAll()
                 var ackNeeded = false
                 var d = data
@@ -521,10 +609,53 @@ class TunEngine(
             if (remove) close()
         }
 
+        private fun releaseAcked(ack: Long) {
+            while (true) {
+                val seg = unacked.peekFirst() ?: break
+                val end = (seg.seq + (if (seg.fin) 1 else seg.data.size)) and M
+                if (after(end, ack)) break
+                unacked.pollFirst()
+                if (!seg.fin) {
+                    inflight -= seg.data.size
+                    inflightTotal.addAndGet(-seg.data.size.toLong())
+                }
+            }
+            rtoTries = 0
+        }
+
+        /** Caller holds [lock]. */
+        private fun resendHead(now: Long) {
+            val seg = unacked.peekFirst() ?: return
+            sendTcp((if (seg.fin) FIN else PSH) or ACK, seg.seq, rcvNxt, seg.data, 0, seg.data.size, null)
+            seg.sentAt = now
+        }
+
+        /** Resends the oldest unacknowledged segment when its timer expires; gives up after ~10 tries. */
+        fun checkRetransmit(now: Long) {
+            var giveUp = false
+            synchronized(lock) {
+                if (closed || !established) return
+                val head = unacked.peekFirst() ?: return
+                val rto = minOf(1000L shl minOf(rtoTries, 3), 8000L)
+                if (now - head.sentAt < rto) return
+                if (rtoTries >= 10) {
+                    sendTcp(RST or ACK, sndNxt, rcvNxt, null, 0, 0, null)
+                    giveUp = true
+                } else {
+                    resendHead(now)
+                    rtoTries++
+                }
+            }
+            if (giveUp) close()
+        }
+
         fun close() {
             synchronized(lock) {
                 if (closed) return
                 closed = true
+                inflightTotal.addAndGet(-inflight.toLong())
+                inflight = 0
+                unacked.clear()
                 lock.notifyAll()
             }
             flows.remove(key, this)

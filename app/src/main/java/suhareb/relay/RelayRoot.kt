@@ -31,7 +31,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import suhareb.relay.feature.client.ClientScreen
 import suhareb.relay.feature.connections.ConnectScreen
 import suhareb.relay.feature.devices.DevicesScreen
 import suhareb.relay.feature.home.HomeScreen
@@ -45,8 +44,7 @@ private enum class Dest(val route: String, val label: String, val icon: ImageVec
     DEVICES("devices", "Devices", Icons.Rounded.Devices),
     STATS("stats", "Statistics", Icons.Rounded.BarChart),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings),
-    CONNECT("connect", "Connect", null),
-    CLIENT("client", "Receive", null)
+    CONNECT("connect", "Connect", null)
 }
 
 @Composable
@@ -91,15 +89,13 @@ fun RelayRoot() {
             ) {
                 composable(Dest.HOME.route) {
                     HomeScreen(
-                        onOpenConnect = { nav.navigate(Dest.CONNECT.route) { launchSingleTop = true } },
-                        onOpenClient = { nav.navigate(Dest.CLIENT.route) { launchSingleTop = true } }
+                        onOpenConnect = { nav.navigate(Dest.CONNECT.route) { launchSingleTop = true } }
                     )
                 }
                 composable(Dest.DEVICES.route) { DevicesScreen() }
                 composable(Dest.STATS.route) { StatisticsScreen() }
                 composable(Dest.SETTINGS.route) { SettingsScreen() }
                 composable(Dest.CONNECT.route) { ConnectScreen(onBack = { nav.popBackStack() }) }
-                composable(Dest.CLIENT.route) { ClientScreen(onBack = { nav.popBackStack() }) }
             }
         }
     }

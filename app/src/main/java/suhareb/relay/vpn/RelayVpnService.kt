@@ -8,19 +8,23 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Socket
+import suhareb.relay.domain.TrafficSample
 
 /**
  * Receiver side: tunnels every app on this phone through another phone's Relay proxy.
@@ -97,33 +101,53 @@ class RelayVpnService : VpnService() {
             tun = pfd
             setUnderlyingNetworks(arrayOf(wifi))
 
-            val eng = TunEngine(FileInputStream(pfd.fileDescriptor), FileOutputStream(pfd.fileDescriptor), host, port, newSocket)
+            // UDP (voice chat, games, QUIC) goes to the host's UDP relay, bound to the same Wi-Fi network.
+            val udpSocket = try {
+                DatagramSocket().also { wifi.bindSocket(it) }
+            } catch (_: IOException) {
+                null
+            }
+            val eng = TunEngine(FileInputStream(pfd.fileDescriptor), FileOutputStream(pfd.fileDescriptor), host, port, newSocket, udpSocket)
             engine = eng
             val startedAt = System.currentTimeMillis()
             ClientVpn.status.value = ClientVpnStatus(ClientVpnState.CONNECTED, host, port, null, 0, 0, 0, startedAt)
 
+            ClientVpn.samples.value = emptyList()
             statsJob = scope.launch {
+                var lastDown = 0L
+                var lastUp = 0L
+                var lastAt = SystemClock.elapsedRealtime()
                 while (true) {
-                    delay(2000)
-                    ClientVpn.status.value = ClientVpn.status.value.copy(
-                        downBytes = eng.totalDown.get(), upBytes = eng.totalUp.get(), activeFlows = eng.activeFlows
-                    )
+                    delay(1000)
+                    val now = SystemClock.elapsedRealtime()
+                    val dt = (now - lastAt).coerceAtLeast(1)
+                    val down = eng.totalDown.get()
+                    val up = eng.totalUp.get()
+                    val sample = TrafficSample(System.currentTimeMillis(), (down - lastDown) * 1000 / dt, (up - lastUp) * 1000 / dt)
+                    lastDown = down; lastUp = up; lastAt = now
+                    ClientVpn.samples.update { (it + sample).takeLast(600) }
+                    ClientVpn.status.value = ClientVpn.status.value.copy(downBytes = down, upBytes = up, activeFlows = eng.activeFlows)
                 }
             }
 
             // Heartbeat: also tells the host phone that this device is present. Three misses = host is gone.
             monitorJob = scope.launch(Dispatchers.IO) {
                 var misses = 0
+                var lastTraffic = -1L
                 while (isActive) {
                     delay(5000)
+                    // Heavy downloads can make a ping slow; real traffic through the tunnel proves the host is alive.
+                    val traffic = eng.totalDown.get() + eng.totalUp.get()
+                    val busy = traffic != lastTraffic
+                    lastTraffic = traffic
                     val alive = try {
-                        relayRequest(newSocket, host, port, "/__relay/ping", 2500)
+                        relayRequest(newSocket, host, port, "/__relay/ping", 6000)
                         true
                     } catch (e: IOException) {
                         false
                     }
-                    if (alive) misses = 0
-                    else if (++misses >= 3) {
+                    if (alive || busy) misses = 0
+                    else if (++misses >= 4) {
                         pendingFailure = "The sharing phone disconnected."
                         eng.stop()
                         break

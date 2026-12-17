@@ -41,6 +41,8 @@ import suhareb.relay.domain.SharingState
 import suhareb.relay.domain.SharingStatus
 import suhareb.relay.domain.TrafficSample
 import suhareb.relay.domain.TrafficTotals
+import suhareb.relay.vpn.ClientVpn
+import suhareb.relay.vpn.ClientVpnState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +59,9 @@ data class StatsUi(
     val interruptions: Int = 0,
     val errors: List<String> = emptyList(),
     val settings: AppSettings = AppSettings(),
-    val history: List<SessionRecord> = emptyList()
+    val history: List<SessionRecord> = emptyList(),
+    val receiving: Boolean = false,
+    val receiverStartedAt: Long = 0
 )
 
 class StatisticsViewModel(c: AppContainer) : ViewModel() {
@@ -68,7 +72,14 @@ class StatisticsViewModel(c: AppContainer) : ViewModel() {
         arrayOf<Any>(i, e, st, h)
     }
     @Suppress("UNCHECKED_CAST")
-    val ui: StateFlow<StatsUi> = combine(a, b) { base, x ->
+    val ui: StateFlow<StatsUi> = combine(a, b, ClientVpn.status, ClientVpn.samples) { base0, x, cs, clientSamples ->
+        val receiving = cs.state == ClientVpnState.CONNECTED
+        val base = if (receiving) {
+            base0.copy(
+                samples = clientSamples, totals = TrafficTotals(cs.downBytes, cs.upBytes),
+                receiving = true, receiverStartedAt = cs.startedAtMillis
+            )
+        } else base0
         base.copy(
             interruptions = x[0] as Int, errors = x[1] as List<String>,
             settings = x[2] as AppSettings, history = x[3] as List<SessionRecord>
@@ -87,7 +98,7 @@ fun StatisticsScreen() {
 
     val unit = ui.settings.speedUnit
     val last = ui.samples.lastOrNull()
-    val active = ui.sharing.status == SharingStatus.ACTIVE
+    val active = ui.sharing.status == SharingStatus.ACTIVE || ui.receiving
     val shown = ui.samples.takeLast(window)
 
     ScreenScaffold("Statistics") {
@@ -107,14 +118,14 @@ fun StatisticsScreen() {
                 }
             }
         }
-        item { SectionHeader("This session") }
+        item { SectionHeader(if (ui.receiving) "This session (receiving)" else "This session") }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Stat("Downloaded", formatBytes(ui.totals.down))
                     Stat("Uploaded", formatBytes(ui.totals.up))
                     Stat("Total", formatBytes(ui.totals.down + ui.totals.up))
-                    Stat("Uptime", if (active) formatDuration((now - ui.sharing.startedAtMillis) / 1000) else "Not sharing")
+                    Stat("Uptime", if (active) formatDuration((now - (if (ui.receiving) ui.receiverStartedAt else ui.sharing.startedAtMillis)) / 1000) else "Not sharing")
                     Stat(
                         "Latency",
                         ui.latencyMs?.let { "$it ms" }

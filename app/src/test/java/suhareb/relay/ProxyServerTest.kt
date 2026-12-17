@@ -9,6 +9,8 @@ import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -107,6 +109,38 @@ class ProxyServerTest {
             while (read < 8) read += sock.getInputStream().read(body, read, 8 - read)
             assertEquals("relay-ok", String(body))
         }
+    }
+
+    @Test
+    fun udpRelayForwardsDatagramsAndReturnsReplies() {
+        val udpEcho = DatagramSocket(0, loopback)
+        thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            val p = DatagramPacket(buf, buf.size)
+            try {
+                udpEcho.receive(p)
+                udpEcho.send(DatagramPacket(buf, p.length, p.address, p.port))
+            } catch (_: Exception) {
+            }
+        }
+        val port = startProxy(permissive = true)
+        DatagramSocket().use { c ->
+            c.soTimeout = 5000
+            val payload = "hello".toByteArray()
+            val w = ByteArray(10 + payload.size)
+            w[0] = 0x52; w[1] = 1; w[2] = 0x12; w[3] = 0x34
+            System.arraycopy(loopback.address, 0, w, 4, 4)
+            w[8] = (udpEcho.localPort shr 8).toByte(); w[9] = udpEcho.localPort.toByte()
+            System.arraycopy(payload, 0, w, 10, payload.size)
+            c.send(DatagramPacket(w, w.size, loopback, port))
+            val buf = ByteArray(100)
+            val reply = DatagramPacket(buf, buf.size)
+            c.receive(reply)
+            assertEquals(2, buf[1].toInt())
+            assertEquals(0x1234, ((buf[2].toInt() and 0xff) shl 8) or (buf[3].toInt() and 0xff))
+            assertEquals("hello", String(buf, 10, reply.length - 10))
+        }
+        udpEcho.close()
     }
 
     @Test

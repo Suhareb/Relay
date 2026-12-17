@@ -63,12 +63,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import suhareb.relay.LocalContainer
+import suhareb.relay.feature.client.ReceiverCard
 import suhareb.relay.core.designsystem.InfoBanner
 import suhareb.relay.core.designsystem.TrafficChart
 import suhareb.relay.core.permissions.PermissionHelper
@@ -80,7 +84,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
+fun HomeScreen(onOpenConnect: () -> Unit) {
     val container = LocalContainer.current
     val vm: HomeViewModel = viewModel(factory = viewModelFactory { initializer { HomeViewModel(container) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -93,6 +97,16 @@ fun HomeScreen(onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
     LifecycleResumeEffect(Unit) {
         vm.refresh()
         onPauseOrDispose { }
+    }
+    // Opening Home (and every 10 s while it is visible) looks for a Relay Wi-Fi and connects automatically.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                container.receiver.scanNow()
+                delay(10_000)
+            }
+        }
     }
     LaunchedEffect(state.status) {
         while (state.status == SharingStatus.ACTIVE) {
@@ -204,11 +218,7 @@ fun HomeScreen(onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
                 }
             }
         }
-        item {
-            OutlinedButton(onClick = onOpenClient, modifier = Modifier.fillMaxWidth()) {
-                Text("Receive through another Relay (VPN)")
-            }
-        }
+        item { ReceiverCard() }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OverviewTile("Upstream", if (ui.upstream.available) ui.upstream.label else "None", Modifier.weight(1f))
@@ -228,7 +238,7 @@ fun HomeScreen(onOpenConnect: () -> Unit, onOpenClient: () -> Unit) {
             val last = ui.samples.lastOrNull()
             Card(colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow), shape = MaterialTheme.shapes.large) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Traffic (live)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(if (ui.receiving) "Traffic (receiving)" else "Traffic (live)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Row(Modifier.fillMaxWidth()) {
                         SpeedReadout("Download", formatSpeed(last?.downBps ?: 0, ui.settings.speedUnit), Icons.Rounded.ArrowDownward, cs.primary, Modifier.weight(1f))
                         SpeedReadout("Upload", formatSpeed(last?.upBps ?: 0, ui.settings.speedUnit), Icons.Rounded.ArrowUpward, cs.tertiary, Modifier.weight(1f))

@@ -12,6 +12,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import java.io.IOException
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -110,6 +111,18 @@ class NetworkUpstream(private val network: () -> Network?) : Upstream {
     override fun resolve(host: String): List<InetAddress> {
         val n = network() ?: throw IOException("Upstream network unavailable")
         return n.getAllByName(host).toList()
+    }
+
+    override fun newDatagramSocket(): DatagramSocket {
+        val n = network() ?: throw IOException("Upstream network unavailable")
+        val s = DatagramSocket()
+        try {
+            n.bindSocket(s)
+        } catch (e: IOException) {
+            s.close()
+            throw e
+        }
+        return s
     }
 
     override fun connect(address: InetAddress, port: Int, timeoutMs: Int): Socket {

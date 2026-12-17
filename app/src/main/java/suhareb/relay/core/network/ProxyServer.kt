@@ -29,6 +29,9 @@ import suhareb.relay.core.util.SmallStackFactory
 interface Upstream {
     fun resolve(host: String): List<InetAddress>
     fun connect(address: InetAddress, port: Int, timeoutMs: Int): Socket
+
+    /** A UDP socket whose traffic leaves through the upstream network (used by [UdpRelay]). */
+    fun newDatagramSocket(): java.net.DatagramSocket = java.net.DatagramSocket()
 }
 
 class ProxyException(val status: Int, message: String) : Exception(message)
@@ -174,7 +177,7 @@ class ProxyServer(
     private val bindAddress: InetAddress? = null,
     private val clientPolicy: (InetAddress) -> Boolean = ::isPrivateClient,
     private val destinationPolicy: (InetAddress) -> Boolean = ::isPublicDestination,
-    private val maxConnections: Int = 256,
+    private val maxConnections: Int = 512,
     val registry: ClientRegistry = ClientRegistry()
 ) {
     val totalDown = AtomicLong()
@@ -186,6 +189,8 @@ class ProxyServer(
     private val executor = Executors.newCachedThreadPool(SmallStackFactory("relay-proxy"))
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
     private val openSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    private val activeTunnels = AtomicInteger()
+    @Volatile private var udp: UdpRelay? = null
     @Volatile private var server: ServerSocket? = null
 
     /** Binds and starts accepting. Returns the bound port (useful when [port] is 0). */
@@ -194,6 +199,19 @@ class ProxyServer(
         ss.reuseAddress = true
         ss.bind(if (bindAddress != null) InetSocketAddress(bindAddress, port) else InetSocketAddress(port), 64)
         server = ss
+        try {
+            udp = UdpRelay(
+                ss.localPort, bindAddress, upstream, clientPolicy, destinationPolicy,
+                { registry.isBlocked(it) },
+                { ip, up, down ->
+                    val record = registry.touch(ip)
+                    if (up > 0) { record.up.addAndGet(up); totalUp.addAndGet(up) }
+                    if (down > 0) { record.down.addAndGet(down); totalDown.addAndGet(down) }
+                }
+            ).also { it.start() }
+        } catch (_: IOException) {
+            udp = null // TCP proxy still works without UDP
+        }
         scope.launch {
             while (isActive) {
                 val client = try {
@@ -203,7 +221,7 @@ class ProxyServer(
                 }
                 val addr = client.inetAddress
                 if (!clientPolicy(addr) || registry.isBlocked(addr.hostAddress.orEmpty()) ||
-                    openSockets.size >= maxConnections
+                    openSockets.size >= maxConnections * 4
                 ) {
                     closeQuietly(client)
                     continue
@@ -216,6 +234,7 @@ class ProxyServer(
     }
 
     fun stop() {
+        udp?.stop()
         closeQuietly(server)
         openSockets.forEach { closeQuietly(it) }
         openSockets.clear()
@@ -229,6 +248,7 @@ class ProxyServer(
         record.active.incrementAndGet()
         record.sockets += client
         var remote: Socket? = null
+        var counted = false
         try {
             client.soTimeout = HEAD_TIMEOUT_MS
             client.tcpNoDelay = true
@@ -239,6 +259,12 @@ class ProxyServer(
                 handleControl(client, request.target, record)
                 return
             }
+            // Heartbeats above are exempt; real tunnels are capped so a flood cannot exhaust file descriptors.
+            if (activeTunnels.incrementAndGet() > maxConnections) {
+                activeTunnels.decrementAndGet()
+                throw ProxyException(503, "Too many connections")
+            }
+            counted = true
             if (request.method == "CONNECT") {
                 val (host, port) = HttpRequestParser.parseAuthority(request.target, null)
                 remote = openRemote(host, port)
@@ -271,6 +297,7 @@ class ProxyServer(
         } catch (e: IOException) {
             // client or network went away; nothing to report
         } finally {
+            if (counted) activeTunnels.decrementAndGet()
             record.active.decrementAndGet()
             record.sockets -= client
             remote?.let { record.sockets -= it; closeQuietly(it) }
@@ -355,7 +382,7 @@ class ProxyServer(
 
     private fun respond(client: Socket, status: Int, message: String) {
         val reason = when (status) {
-            400 -> "Bad Request"; 403 -> "Forbidden"; 431 -> "Request Header Fields Too Large"
+            400 -> "Bad Request"; 403 -> "Forbidden"; 431 -> "Request Header Fields Too Large"; 503 -> "Service Unavailable"
             else -> "Bad Gateway"
         }
         val body = message.toByteArray(Charsets.UTF_8)

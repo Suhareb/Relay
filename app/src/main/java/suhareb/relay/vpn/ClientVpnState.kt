@@ -1,6 +1,7 @@
 package suhareb.relay.vpn
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import suhareb.relay.domain.TrafficSample
 
 enum class ClientVpnState { IDLE, CONNECTING, CONNECTED, ERROR }
 
@@ -18,4 +19,7 @@ data class ClientVpnStatus(
 /** Shared status of the receiver-side tunnel (written by [RelayVpnService], read by the UI). */
 object ClientVpn {
     val status = MutableStateFlow(ClientVpnStatus())
+
+    /** Per-second download/upload samples of the receiving tunnel (last 10 minutes). */
+    val samples = MutableStateFlow<List<TrafficSample>>(emptyList())
 }

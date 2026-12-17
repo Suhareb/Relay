@@ -69,9 +69,27 @@ class ReceiverController(
         return s == ClientVpnState.CONNECTING || s == ClientVpnState.CONNECTED
     }
 
+    /**
+     * Looks for a Relay on the Wi-Fi network this phone is already connected to and connects if found.
+     * Called when the app opens and every few seconds while Home is visible.
+     */
+    fun scanNow() {
+        scope.launch {
+            if (!settings.current().autoConnect || busy() || sharing.state.value.isRunning) return@launch
+            if (detectJob?.isActive == true) return@launch
+            currentWifi()?.let { detectAndConnect(it, null, null, silent = true) }
+        }
+    }
+
+    private fun sharingConflict(): Boolean {
+        if (!sharing.state.value.isRunning) return false
+        phase.value = "Stop sharing before receiving from another Relay."
+        return true
+    }
+
     /** Joins the Wi-Fi described by [info] (if it names one), finds Relay on it and connects. */
     fun join(info: JoinInfo) {
-        if (busy()) return
+        if (busy() || sharingConflict()) return
         detectJob?.cancel()
         consentPending.value = null
         val ssid = info.ssid
@@ -125,7 +143,7 @@ class ReceiverController(
 
     /** Manual address entry. */
     fun connectManually(host: String, port: Int) {
-        if (busy()) return
+        if (busy() || sharingConflict()) return
         startVpn(host, port)
     }
 
