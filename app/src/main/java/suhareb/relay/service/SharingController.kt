@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Network
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import suhareb.relay.core.adblock.AdBlocker
 import suhareb.relay.core.network.CapabilityChecker
 import suhareb.relay.core.network.DownstreamException
 import suhareb.relay.core.network.DownstreamProvider
@@ -61,8 +62,15 @@ class SharingController(
     private val settings: SettingsRepository,
     private val history: HistoryRepository,
     private val upstreamMonitor: UpstreamMonitor,
-    private val capabilities: CapabilityChecker
+    private val capabilities: CapabilityChecker,
+    private val adBlocker: AdBlocker
 ) {
+    @Volatile private var serverAdBlock = false
+    private val _adsBlocked = MutableStateFlow(0L)
+
+    /** Ads and trackers blocked for devices using this phone in the current session. */
+    val adsBlocked: StateFlow<Long> = _adsBlocked.asStateFlow()
+
     private val _state = MutableStateFlow(SharingState())
     val state: StateFlow<SharingState> = _state.asStateFlow()
 
@@ -113,6 +121,7 @@ class SharingController(
         _latency.value = null
         _interruptions.value = 0
         _proxyErrors.value = emptyList()
+        _adsBlocked.value = 0
         _state.value = SharingState(SharingStatus.STARTING, prefs.mode, proxyPort = prefs.proxyPort)
 
         val savedPassword = settings.savedPassword.first()
@@ -170,7 +179,9 @@ class SharingController(
                 val server = ProxyServer(
                     port = prefs.proxyPort,
                     upstream = NetworkUpstream { upstreamState.value.network },
-                    bindAddress = net.hostAddress?.let { InetAddress.getByName(it) }
+                    bindAddress = net.hostAddress?.let { InetAddress.getByName(it) },
+                    domainFilter = adBlocker,
+                    adBlockEnabled = { serverAdBlock }
                 )
                 server.start()
                 proxy = server
@@ -181,6 +192,8 @@ class SharingController(
                     buildWarnings(prefs, upstreamState.value, net, savedPassword, fallbackNote)
                 )
 
+                serverAdBlock = prefs.serverAdBlock
+                launch { settings.settings.collect { serverAdBlock = it.serverAdBlock } }
                 launch { sample(server) }
                 if (prefs.autoChecks) launch { latencyLoop(upstreamState) }
                 launch { watchUpstream(upstreamState, prefs) }
@@ -269,6 +282,7 @@ class SharingController(
             _totals.value = TrafficTotals(down, up)
             _clients.value = server.registry.snapshot()
             _proxyErrors.value = server.errors.value
+            _adsBlocked.value = server.blocked.get()
         }
     }
 

@@ -23,7 +23,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import suhareb.relay.core.adblock.Dns
+import suhareb.relay.core.adblock.DomainFilter
 import suhareb.relay.core.util.SmallStackFactory
+import java.io.DataInputStream
+import java.net.DatagramPacket
 
 /** Where the proxy sends its outbound traffic (normally a specific Android [android.net.Network]). */
 interface Upstream {
@@ -178,8 +182,13 @@ class ProxyServer(
     private val clientPolicy: (InetAddress) -> Boolean = ::isPrivateClient,
     private val destinationPolicy: (InetAddress) -> Boolean = ::isPublicDestination,
     private val maxConnections: Int = 512,
-    val registry: ClientRegistry = ClientRegistry()
+    val registry: ClientRegistry = ClientRegistry(),
+    private val domainFilter: DomainFilter? = null,
+    private val adBlockEnabled: () -> Boolean = { false },
+    private val dnsServer: InetAddress = InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))
 ) {
+    /** Requests and DNS lookups refused by the ad blocker. */
+    val blocked = AtomicLong()
     val totalDown = AtomicLong()
     val totalUp = AtomicLong()
 
@@ -255,8 +264,8 @@ class ProxyServer(
             val input = BufferedInputStream(client.getInputStream(), 8192)
             val request = HttpRequestParser.parse(input)
             client.soTimeout = IDLE_TIMEOUT_MS
-            if (request.method == "GET" && request.target.startsWith("/__relay/")) {
-                handleControl(client, request.target, record)
+            if (request.target.startsWith("/__relay/")) {
+                handleControl(client, request, input, record)
                 return
             }
             // Heartbeats above are exempt; real tunnels are capped so a flood cannot exhaust file descriptors.
@@ -267,6 +276,11 @@ class ProxyServer(
             counted = true
             if (request.method == "CONNECT") {
                 val (host, port) = HttpRequestParser.parseAuthority(request.target, null)
+                if (isAdBlocked(host)) {
+                    blocked.incrementAndGet()
+                    respond(client, 403, "Blocked by Relay ad blocker")
+                    return
+                }
                 remote = openRemote(host, port)
                 record.sockets += remote
                 client.getOutputStream().apply {
@@ -275,6 +289,11 @@ class ProxyServer(
                 }
             } else {
                 val (host, port, path) = HttpRequestParser.parseAbsoluteHttp(request.target)
+                if (isAdBlocked(host)) {
+                    blocked.incrementAndGet()
+                    respond(client, 403, "Blocked by Relay ad blocker")
+                    return
+                }
                 remote = openRemote(host, port)
                 record.sockets += remote
                 val head = buildString {
@@ -306,18 +325,77 @@ class ProxyServer(
         }
     }
 
-    /** Tiny control endpoint used by other Relay phones: presence heartbeat and goodbye. */
-    private fun handleControl(client: Socket, target: String, record: ClientRecord) {
-        when (target) {
-            "/__relay/ping" -> record.heartbeatAt = System.currentTimeMillis()
-            "/__relay/bye" -> record.byeAt = System.currentTimeMillis()
+    private fun isAdBlocked(host: String) = adBlockEnabled() && domainFilter?.isBlocked(host) == true
+
+    /**
+     * Control endpoints used by other Relay phones:
+     * GET /__relay/ping (heartbeat, also advertises ad blocking), GET /__relay/bye, POST /__relay/dns (filtered DNS).
+     */
+    private fun handleControl(client: Socket, request: ProxyRequest, input: InputStream, record: ClientRecord) {
+        when (request.target) {
+            "/__relay/ping" -> {
+                record.heartbeatAt = System.currentTimeMillis()
+                val adblock = if (domainFilter != null && adBlockEnabled()) 1 else 0
+                respondBytes(client, "text/plain", "relay-ok;adblock=$adblock".toByteArray())
+            }
+            "/__relay/bye" -> {
+                record.byeAt = System.currentTimeMillis()
+                respondBytes(client, "text/plain", "relay-ok".toByteArray())
+            }
+            "/__relay/dns" -> {
+                if (request.method != "POST") throw ProxyException(400, "POST required")
+                val length = request.headers.firstOrNull { it.first.equals("content-length", true) }?.second?.toIntOrNull()
+                    ?: throw ProxyException(400, "Missing length")
+                if (length !in 12..4096) throw ProxyException(400, "Bad DNS length")
+                val query = ByteArray(length)
+                DataInputStream(input).readFully(query)
+                respondBytes(client, "application/dns-message", answerDns(query))
+            }
             else -> throw ProxyException(400, "Unknown control request")
         }
-        val body = "relay-ok".toByteArray()
+    }
+
+    private fun answerDns(query: ByteArray): ByteArray {
+        val q = Dns.parseQuestion(query)
+        if (q != null && isAdBlocked(q.name)) {
+            blocked.incrementAndGet()
+            return Dns.blockedResponse(query, q)
+        }
+        return try {
+            forwardDns(query)
+        } catch (e: IOException) {
+            throw ProxyException(502, "DNS lookup failed")
+        }
+    }
+
+    /** Asks the upstream DNS server through the upstream network (UDP first, TCP if the answer is truncated). */
+    private fun forwardDns(query: ByteArray): ByteArray {
+        val reply = upstream.newDatagramSocket().use { s ->
+            s.soTimeout = 3000
+            s.send(DatagramPacket(query, query.size, dnsServer, 53))
+            val buf = ByteArray(4096)
+            val p = DatagramPacket(buf, buf.size)
+            s.receive(p)
+            buf.copyOf(p.length)
+        }
+        if (reply.size < 12) throw IOException("Short DNS reply")
+        if ((reply[2].toInt() and 0x02) == 0) return reply // not truncated
+        upstream.connect(dnsServer, 53, 3000).use { s ->
+            s.soTimeout = 4000
+            val out = s.getOutputStream()
+            out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
+            out.write(query)
+            out.flush()
+            val input = DataInputStream(s.getInputStream())
+            val len = input.readUnsignedShort()
+            if (len < 12) throw IOException("Short DNS reply")
+            return ByteArray(len).also { input.readFully(it) }
+        }
+    }
+
+    private fun respondBytes(client: Socket, type: String, body: ByteArray) {
         client.getOutputStream().apply {
-            write(
-                ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray()
-            )
+            write(("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray())
             write(body)
             flush()
         }

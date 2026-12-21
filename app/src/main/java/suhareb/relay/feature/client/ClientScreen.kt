@@ -165,7 +165,7 @@ fun ReceiverCard() {
             }
             if (connected) {
                 Text(
-                    "${formatDuration((now - status.startedAtMillis) / 1000)} \u00B7 \u2193 ${formatBytes(status.downBytes)}  \u2191 ${formatBytes(status.upBytes)} \u00B7 ${status.activeFlows} connections",
+                    "${formatDuration((now - status.startedAtMillis) / 1000)} \u00B7 \u2193 ${formatBytes(status.downBytes)}  \u2191 ${formatBytes(status.upBytes)} \u00B7 ${status.activeFlows} connections" + if (status.blocked > 0) " \u00B7 ${status.blocked} blocked" else "",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

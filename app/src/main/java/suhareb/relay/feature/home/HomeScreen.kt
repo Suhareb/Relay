@@ -87,6 +87,7 @@ import suhareb.relay.core.designsystem.TrafficChart
 import suhareb.relay.core.permissions.PermissionHelper
 import suhareb.relay.core.util.formatDuration
 import suhareb.relay.core.util.formatSpeed
+import suhareb.relay.domain.AdBlockMode
 import suhareb.relay.domain.ConnectionMode
 import suhareb.relay.domain.SharingStatus
 import kotlinx.coroutines.delay
@@ -275,6 +276,12 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
                         SpeedReadout("Upload", formatSpeed(last?.upBps ?: 0, ui.settings.speedUnit), Icons.Rounded.ArrowUpward, cs.tertiary, Modifier.weight(1f))
                     }
                     TrafficChart(ui.samples, windowSeconds = 60, unit = ui.settings.speedUnit)
+                    if (ui.adsBlocked > 0 || ui.settings.serverAdBlock || (ui.receiving && ui.settings.receiverAdBlock != AdBlockMode.OFF)) {
+                        Text(
+                            "Ads & trackers blocked: ${ui.adsBlocked}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

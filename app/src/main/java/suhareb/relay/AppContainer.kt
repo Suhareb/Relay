@@ -1,6 +1,7 @@
 package suhareb.relay
 
 import android.content.Context
+import suhareb.relay.core.adblock.AdBlocker
 import suhareb.relay.core.network.CapabilityChecker
 import suhareb.relay.core.network.UpstreamMonitor
 import suhareb.relay.data.HistoryRepository
@@ -22,7 +23,8 @@ class AppContainer(context: Context) {
     val history = HistoryRepository(appContext)
     val upstreamMonitor = UpstreamMonitor(appContext)
     val capabilities = CapabilityChecker(appContext)
-    val sharing = SharingController(appContext, scope, settings, history, upstreamMonitor, capabilities)
+    val adBlocker = AdBlocker(appContext, scope, settings)
+    val sharing = SharingController(appContext, scope, settings, history, upstreamMonitor, capabilities, adBlocker)
     val receiver = ReceiverController(appContext, scope, settings, sharing)
 
     init {

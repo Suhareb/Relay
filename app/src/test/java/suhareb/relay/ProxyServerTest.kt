@@ -1,5 +1,6 @@
 package suhareb.relay
 
+import suhareb.relay.core.adblock.DomainFilter
 import suhareb.relay.core.network.ProxyServer
 import suhareb.relay.core.network.Upstream
 import org.junit.After
@@ -141,6 +142,40 @@ class ProxyServerTest {
             assertEquals("hello", String(buf, 10, reply.length - 10))
         }
         udpEcho.close()
+    }
+
+    @Test
+    fun adBlockRefusesBlockedHostsAndAnswersBlockedDns() {
+        val p = ProxyServer(
+            0, DirectUpstream(), loopback, { true }, { true },
+            domainFilter = DomainFilter { it.endsWith("ads.example.com") }, adBlockEnabled = { true }
+        )
+        proxies += p
+        val port = p.start()
+
+        assertTrue(exchange(port, "CONNECT x.ads.example.com:443 HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 403"))
+        assertEquals(1L, p.blocked.get())
+
+        val q = java.io.ByteArrayOutputStream()
+        q.write(byteArrayOf(0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0))
+        for (label in "x.ads.example.com".split('.')) { q.write(label.length); q.write(label.toByteArray()) }
+        q.write(0); q.write(0); q.write(1); q.write(0); q.write(1)
+        val query = q.toByteArray()
+        Socket(loopback, port).use { sock ->
+            sock.soTimeout = 5000
+            sock.getOutputStream().write(
+                ("POST /__relay/dns HTTP/1.1\r\nHost: x\r\nContent-Length: ${query.size}\r\n\r\n").toByteArray() + query
+            )
+            val head = readHead(sock.getInputStream())
+            assertTrue(head, head.startsWith("HTTP/1.1 200"))
+            val len = Regex("(?i)content-length: (\\d+)").find(head)!!.groupValues[1].toInt()
+            val body = ByteArray(len)
+            var read = 0
+            while (read < len) read += sock.getInputStream().read(body, read, len - read)
+            assertEquals(1, body[7].toInt()) // one (blocked) answer
+            assertEquals(0, body[3].toInt() and 0x0f)
+        }
+        assertEquals(2L, p.blocked.get())
     }
 
     @Test

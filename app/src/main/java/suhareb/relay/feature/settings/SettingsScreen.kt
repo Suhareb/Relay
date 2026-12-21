@@ -55,7 +55,10 @@ import suhareb.relay.core.designsystem.ScreenScaffold
 import suhareb.relay.core.designsystem.SectionHeader
 import suhareb.relay.core.designsystem.SwitchRow
 import suhareb.relay.data.Keys
+import suhareb.relay.domain.AdBlockMode
 import suhareb.relay.domain.AppSettings
+import java.text.DateFormat
+import java.util.Date
 import suhareb.relay.domain.ConnectionMode
 import suhareb.relay.domain.DownstreamType
 import suhareb.relay.domain.SpeedUnit
@@ -83,6 +86,17 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUi())
 
     fun update(block: MutablePreferences.() -> Unit) { viewModelScope.launch { c.settings.update(block) } }
+    val adStatus = c.adBlocker.status
+    val adAllow = c.settings.adAllow
+    val adCustom = c.settings.adCustom
+    fun updateBlocklist(url: String) {
+        viewModelScope.launch {
+            c.settings.update { this[Keys.AD_URL] = url }
+            c.adBlocker.update(url)
+        }
+    }
+    fun saveAllow(text: String) { viewModelScope.launch { c.settings.setAdAllow(text) } }
+    fun saveCustom(text: String) { viewModelScope.launch { c.settings.setAdCustom(text) } }
     fun savePassword(password: String?) { viewModelScope.launch { c.settings.setPassword(password) } }
     fun clearHistory() { viewModelScope.launch { c.history.clear() } }
 }
@@ -190,6 +204,10 @@ fun SettingsScreen() {
             }
         }
 
+        animatedItem(8) { SectionHeader("Ad blocking") }
+
+        animatedItem(8) { AdBlockCard(vm, s) }
+
         animatedItem(4) { SectionHeader("Security") }
         animatedItem(5) {
             SettingsCard {
@@ -269,5 +287,75 @@ private fun PasswordSetting(saved: String?, locked: Boolean, onSave: (String?) -
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { onSave(text) }, enabled = valid && !locked && text != saved) { Text("Save") }
         OutlinedButton(onClick = { text = ""; onSave(null) }, enabled = saved != null && !locked) { Text("Use random") }
+    }
+}
+
+private val adListPresets = listOf(
+    "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" to "StevenBlack",
+    "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt" to "AdGuard DNS",
+    "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/light.txt" to "HaGeZi Light"
+)
+
+@Composable
+private fun AdBlockCard(vm: SettingsViewModel, s: AppSettings) {
+    val status by vm.adStatus.collectAsStateWithLifecycle()
+    val allow by vm.adAllow.collectAsStateWithLifecycle(initialValue = "")
+    val custom by vm.adCustom.collectAsStateWithLifecycle(initialValue = "")
+    var url by remember(s.adListUrl) { mutableStateOf(s.adListUrl) }
+    var allowText by remember(allow) { mutableStateOf(allow) }
+    var customText by remember(custom) { mutableStateOf(custom) }
+
+    SettingsCard {
+        SwitchRow(
+            "Block ads for devices using this phone", s.serverAdBlock, { v -> vm.update { this[Keys.AD_SERVER] = v } },
+            subtitle = "Applies to computers using the proxy (by website name) and to Relay phones that use this phone\u2019s DNS. Android doesn\u2019t let apps filter this phone\u2019s own traffic."
+        )
+        Text("On this phone\u2019s VPN (when receiving)", style = MaterialTheme.typography.bodyLarge)
+        ChoiceChips(
+            listOf(AdBlockMode.OFF to "Off", AdBlockMode.AUTO to "Auto", AdBlockMode.LOCAL to "This phone"), s.receiverAdBlock
+        ) { v -> vm.update { this[Keys.AD_MODE] = v.name } }
+        Text(
+            when (s.receiverAdBlock) {
+                AdBlockMode.OFF -> "No filtering on this phone."
+                AdBlockMode.AUTO -> "Uses the sharing phone\u2019s blocking when it has it switched on, otherwise blocks on this phone."
+                AdBlockMode.LOCAL -> "Always blocks on this phone, whatever the sharing phone does."
+            },
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text("Blocklist", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            buildString {
+                append("${status.domainCount} domains \u00B7 ${status.source}")
+                if (status.updatedAt > 0) append(" \u00B7 ").append(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(status.updatedAt)))
+            },
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        ChoiceChips(adListPresets.map { it.first to it.second }, url) { url = it }
+        OutlinedTextField(
+            value = url, onValueChange = { url = it.trim() },
+            label = { Text("List address (https)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { vm.updateBlocklist(url) }, enabled = !status.busy && url.startsWith("https://")) {
+            Text(if (status.busy) "Updating\u2026" else "Update blocklist")
+        }
+        status.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        Text(
+            "Relay only downloads a list when you tap Update. While a Relay VPN is connected this phone may have no direct internet, so update before connecting.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = allowText, onValueChange = { allowText = it },
+            label = { Text("Never block (one domain per line)") }, minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedButton(onClick = { vm.saveAllow(allowText) }, enabled = allowText != allow) { Text("Save allow list") }
+        OutlinedTextField(
+            value = customText, onValueChange = { customText = it },
+            label = { Text("Always block (one domain per line)") }, minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedButton(onClick = { vm.saveCustom(customText) }, enabled = customText != custom) { Text("Save custom list") }
+        Text(
+            "Blocking works by website name. Apps with their own built-in ad servers, and browsers using their own secure DNS, can bypass it; turn off \u201CSecure DNS\u201D in the browser if ads still appear. Strict Private DNS on Android also bypasses it.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

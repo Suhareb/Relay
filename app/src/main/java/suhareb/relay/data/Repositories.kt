@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import suhareb.relay.core.util.SecretStore
+import suhareb.relay.domain.AdBlockMode
 import suhareb.relay.domain.AppSettings
 import suhareb.relay.domain.SavedNetwork
 import suhareb.relay.domain.ConnectionMode
@@ -42,6 +43,11 @@ object Keys {
     val PASSWORD_ENC = stringPreferencesKey("password_enc")
     val NETWORKS_ENC = stringPreferencesKey("networks_enc")
     val HAPTICS = booleanPreferencesKey("haptics")
+    val AD_SERVER = booleanPreferencesKey("ad_server")
+    val AD_MODE = stringPreferencesKey("ad_mode")
+    val AD_URL = stringPreferencesKey("ad_url")
+    val AD_ALLOW = stringPreferencesKey("ad_allow")
+    val AD_CUSTOM = stringPreferencesKey("ad_custom")
     const val DEVICE_NAME_PREFIX = "dev_"
 }
 
@@ -69,7 +75,10 @@ class SettingsRepository(context: Context) {
             speedUnit = p[Keys.SPEED_UNIT].toEnum(SpeedUnit.AUTO),
             saveHistory = p[Keys.SAVE_HISTORY] ?: defaults.saveHistory,
             autoConnect = p[Keys.AUTO_CONNECT] ?: defaults.autoConnect,
-            hapticsEnabled = p[Keys.HAPTICS] ?: defaults.hapticsEnabled
+            hapticsEnabled = p[Keys.HAPTICS] ?: defaults.hapticsEnabled,
+            serverAdBlock = p[Keys.AD_SERVER] ?: defaults.serverAdBlock,
+            receiverAdBlock = p[Keys.AD_MODE].toEnum(AdBlockMode.OFF),
+            adListUrl = p[Keys.AD_URL] ?: defaults.adListUrl
         )
     }
 
@@ -99,6 +108,13 @@ class SettingsRepository(context: Context) {
         val key = stringPreferencesKey(Keys.DEVICE_NAME_PREFIX + ip)
         store.edit { if (name.isBlank()) it.remove(key) else it[key] = name.trim().take(40) }
     }
+
+    /** Domains that must never be blocked / extra domains to block (one per line). */
+    val adAllow: Flow<String> = store.data.map { it[Keys.AD_ALLOW].orEmpty() }
+    val adCustom: Flow<String> = store.data.map { it[Keys.AD_CUSTOM].orEmpty() }
+
+    suspend fun setAdAllow(text: String) { store.edit { it[Keys.AD_ALLOW] = text.take(20_000) } }
+    suspend fun setAdCustom(text: String) { store.edit { it[Keys.AD_CUSTOM] = text.take(20_000) } }
 
     /** Relay networks joined from this phone, so the password never has to be typed or scanned again. */
     val savedNetworks: Flow<List<SavedNetwork>> = store.data.map { p ->

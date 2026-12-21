@@ -1,6 +1,9 @@
 package suhareb.relay.vpn
 
+import suhareb.relay.core.adblock.Dns
+import suhareb.relay.core.adblock.DomainFilter
 import suhareb.relay.core.util.SmallStackFactory
+import suhareb.relay.domain.AdBlockMode
 import java.io.DataInputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -169,8 +172,18 @@ class TunEngine(
     private val proxyHost: String,
     private val proxyPort: Int,
     private val newSocket: () -> Socket,
-    private val udpSocket: DatagramSocket? = null
+    private val udpSocket: DatagramSocket? = null,
+    private val domainFilter: DomainFilter? = null
 ) {
+    /** DNS lookups answered as "blocked" by this phone. */
+    val blockedCount = AtomicLong()
+
+    /** Set by the service: off, use the sharing phone\u2019s filtered DNS when it has it, or always block locally. */
+    @Volatile var adMode: AdBlockMode = AdBlockMode.OFF
+
+    /** True while the sharing phone advertises that its ad blocker is on. */
+    @Volatile var hostAdBlock: Boolean = false
+
     val totalUp = AtomicLong()
     val totalDown = AtomicLong()
     val activeFlows: Int get() = flows.size
@@ -260,6 +273,15 @@ class TunEngine(
         }
     }
 
+    private fun sendReset(buf: ByteArray, sport: Int, dport: Int, seq: Long) {
+        val client = buf.copyOfRange(12, 16)
+        val server = buf.copyOfRange(16, 20)
+        synchronized(tunLock) {
+            val n = writeTcp(outBuf, server, client, dport, sport, 0, (seq + 1) and M, RST or ACK, 0, null, 0, 0, null)
+            try { tunOut.write(outBuf, 0, n) } catch (_: IOException) {}
+        }
+    }
+
     private fun tunWrite(p: ByteArray) {
         synchronized(tunLock) {
             try { tunOut.write(p) } catch (_: IOException) {}
@@ -296,6 +318,11 @@ class TunEngine(
         if ((flags and RST) != 0) { flow?.close(); return }
 
         if ((flags and SYN) != 0 && (flags and ACK) == 0) {
+            // DNS-over-TLS would bypass DNS filtering; refusing it makes Android fall back to normal DNS.
+            if (dport == 853 && adMode != AdBlockMode.OFF) {
+                sendReset(buf, sport, dport, seq)
+                return
+            }
             if (flow == null || (flow.clientIsn != seq && flow.established)) {
                 flow?.close()
                 var mss = MAX_MSS
@@ -354,25 +381,44 @@ class TunEngine(
         }
     }
 
+    private fun tcpDns(dst: ByteArray, query: ByteArray): ByteArray =
+        openTunnel(ipString(dst), 53).use { s ->
+            s.soTimeout = 8000
+            val out = s.getOutputStream()
+            out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
+            out.write(query)
+            out.flush()
+            val input = DataInputStream(s.getInputStream())
+            val rl = input.readUnsignedShort()
+            if (rl < 12) throw IOException("Short DNS reply")
+            ByteArray(rl).also { input.readFully(it) }
+        }
+
+    private fun hostDns(query: ByteArray): ByteArray? =
+        try {
+            relayDns(newSocket, proxyHost, proxyPort, query)
+        } catch (_: IOException) {
+            null
+        }
+
     private fun resolveDns(query: ByteArray, src: ByteArray, sport: Int, dst: ByteArray) {
         try {
+            val parsed = Dns.parseQuestion(query)
+            val mode = adMode
+            val viaHost = mode == AdBlockMode.AUTO && hostAdBlock
+            val local = if (mode == AdBlockMode.LOCAL || (mode == AdBlockMode.AUTO && !hostAdBlock)) domainFilter else null
+            if (local != null && parsed != null && local.isBlocked(parsed.name)) {
+                blockedCount.incrementAndGet()
+                tunWrite(buildUdp(dst, src, 53, sport, Dns.blockedResponse(query, parsed)))
+                return
+            }
             val key = String(query, 2, query.size - 2, Charsets.ISO_8859_1)
             val now = System.currentTimeMillis()
             val cached = dnsCache[key]
             val response: ByteArray = if (cached != null && cached.second > now) {
                 cached.first.copyOf()
             } else {
-                val r = openTunnel(ipString(dst), 53).use { s ->
-                    s.soTimeout = 8000
-                    val out = s.getOutputStream()
-                    out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
-                    out.write(query)
-                    out.flush()
-                    val input = DataInputStream(s.getInputStream())
-                    val rl = input.readUnsignedShort()
-                    if (rl < 12) throw IOException("Short DNS reply")
-                    ByteArray(rl).also { input.readFully(it) }
-                }
+                val r = (if (viaHost) hostDns(query) else null) ?: tcpDns(dst, query)
                 if ((r[3].toInt() and 0x0f) == 0) {
                     if (dnsCache.size > 512) dnsCache.clear()
                     dnsCache[key] = r.copyOf() to (now + 60_000)

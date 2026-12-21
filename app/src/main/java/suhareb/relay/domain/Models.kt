@@ -104,8 +104,16 @@ data class AppSettings(
     val speedUnit: SpeedUnit = SpeedUnit.AUTO,
     val saveHistory: Boolean = true,
     val autoConnect: Boolean = true,
-    val hapticsEnabled: Boolean = true
+    val hapticsEnabled: Boolean = true,
+    val serverAdBlock: Boolean = false,
+    val receiverAdBlock: AdBlockMode = AdBlockMode.OFF,
+    val adListUrl: String = DEFAULT_AD_LIST_URL
 )
+
+const val DEFAULT_AD_LIST_URL = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+
+/** How the receiving phone\u2019s VPN blocks ads: off, use the sharing phone\u2019s blocking when it has it (else its own), or always its own. */
+enum class AdBlockMode { OFF, AUTO, LOCAL }
 
 /** A Relay Wi-Fi the receiver joined once; the password is stored encrypted. */
 data class SavedNetwork(val ssid: String, val password: String?, val host: String?, val port: Int?)

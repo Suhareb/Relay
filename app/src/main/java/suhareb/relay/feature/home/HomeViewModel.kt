@@ -34,7 +34,8 @@ data class HomeUi(
     val clients: List<ClientInfo> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val issues: List<CapabilityIssue> = emptyList(),
-    val receiving: Boolean = false
+    val receiving: Boolean = false,
+    val adsBlocked: Long = 0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,13 +57,14 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         combine(live, c.sharing.upstream, idleUpstream, c.settings.settings) { l, up, idle, settings ->
             l.copy(upstream = if (l.sharing.isRunning) up else idle, settings = settings)
         },
-        ClientVpn.status, ClientVpn.samples, refresh
-    ) { base, cs, clientSamples, _ ->
+        ClientVpn.status, ClientVpn.samples, c.sharing.adsBlocked, refresh
+    ) { base, cs, clientSamples, hostBlocked, _ ->
         val receiving = cs.state == ClientVpnState.CONNECTED
         base.copy(
             issues = c.capabilities.check(base.settings.mode, base.settings.downstream),
             receiving = receiving,
-            samples = if (receiving) clientSamples else base.samples
+            samples = if (receiving) clientSamples else base.samples,
+            adsBlocked = if (receiving) cs.blocked else hostBlocked
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUi())
 

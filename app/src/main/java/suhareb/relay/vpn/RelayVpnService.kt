@@ -15,7 +15,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import suhareb.relay.RelayApp
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
@@ -71,6 +74,7 @@ class RelayVpnService : VpnService() {
         var failure: String? = null
         var statsJob: Job? = null
         var monitorJob: Job? = null
+        var adJob: Job? = null
         var wifiCallback: ConnectivityManager.NetworkCallback? = null
         var newSocketRef: (() -> Socket)? = null
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -107,7 +111,19 @@ class RelayVpnService : VpnService() {
             } catch (_: IOException) {
                 null
             }
-            val eng = TunEngine(FileInputStream(pfd.fileDescriptor), FileOutputStream(pfd.fileDescriptor), host, port, newSocket, udpSocket)
+            val container = (application as RelayApp).container
+            val firstPing = try {
+                relayRequest(newSocket, host, port, "/__relay/ping", 3000)
+            } catch (_: IOException) {
+                ""
+            }
+            val eng = TunEngine(
+                FileInputStream(pfd.fileDescriptor), FileOutputStream(pfd.fileDescriptor), host, port, newSocket, udpSocket,
+                container.adBlocker
+            )
+            eng.hostAdBlock = firstPing.contains("adblock=1")
+            eng.adMode = runBlocking { container.settings.current() }.receiverAdBlock
+            adJob = scope.launch { container.settings.settings.map { it.receiverAdBlock }.collect { eng.adMode = it } }
             engine = eng
             val startedAt = System.currentTimeMillis()
             ClientVpn.status.value = ClientVpnStatus(ClientVpnState.CONNECTED, host, port, null, 0, 0, 0, startedAt)
@@ -126,7 +142,9 @@ class RelayVpnService : VpnService() {
                     val sample = TrafficSample(System.currentTimeMillis(), (down - lastDown) * 1000 / dt, (up - lastUp) * 1000 / dt)
                     lastDown = down; lastUp = up; lastAt = now
                     ClientVpn.samples.update { (it + sample).takeLast(600) }
-                    ClientVpn.status.value = ClientVpn.status.value.copy(downBytes = down, upBytes = up, activeFlows = eng.activeFlows)
+                    ClientVpn.status.value = ClientVpn.status.value.copy(
+                        downBytes = down, upBytes = up, activeFlows = eng.activeFlows, blocked = eng.blockedCount.get()
+                    )
                 }
             }
 
@@ -141,7 +159,8 @@ class RelayVpnService : VpnService() {
                     val busy = traffic != lastTraffic
                     lastTraffic = traffic
                     val alive = try {
-                        relayRequest(newSocket, host, port, "/__relay/ping", 6000)
+                        val reply = relayRequest(newSocket, host, port, "/__relay/ping", 6000)
+                        eng.hostAdBlock = reply.contains("adblock=1")
                         true
                     } catch (e: IOException) {
                         false
@@ -184,6 +203,7 @@ class RelayVpnService : VpnService() {
             val reason = failure ?: pendingFailure
             statsJob?.cancel()
             monitorJob?.cancel()
+            adJob?.cancel()
             wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
             if (reason == null) {
                 // clean disconnect: tell the host right away so its device list updates
