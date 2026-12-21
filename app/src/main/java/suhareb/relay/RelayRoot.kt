@@ -1,5 +1,7 @@
 package suhareb.relay
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
@@ -31,6 +33,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import suhareb.relay.core.designsystem.LocalHaptics
 import suhareb.relay.feature.connections.ConnectScreen
 import suhareb.relay.feature.devices.DevicesScreen
 import suhareb.relay.feature.home.HomeScreen
@@ -47,9 +50,18 @@ private enum class Dest(val route: String, val label: String, val icon: ImageVec
     CONNECT("connect", "Connect", null)
 }
 
+private fun routeIndex(route: String?): Int = when (route) {
+    "home" -> 0
+    "devices" -> 1
+    "stats" -> 2
+    "settings" -> 3
+    else -> -1
+}
+
 @Composable
 fun RelayRoot() {
     val nav = rememberNavController()
+    val haptics = LocalHaptics.current
     val backStack by nav.currentBackStackEntryAsState()
     val tabs = Dest.entries.filter { it.icon != null }
     val showBar = tabs.any { t -> backStack?.destination?.hierarchy?.any { it.route == t.route } == true }
@@ -63,6 +75,7 @@ fun RelayRoot() {
                             modifier = Modifier.testTag("nav_${dest.route}"),
                             selected = backStack?.destination?.hierarchy?.any { it.route == dest.route } == true,
                             onClick = {
+                                haptics.tick()
                                 nav.navigate(dest.route) {
                                     popUpTo(nav.graph.findStartDestination().id) { saveState = true }
                                     launchSingleTop = true
@@ -82,10 +95,36 @@ fun RelayRoot() {
                 navController = nav,
                 startDestination = Dest.HOME.route,
                 modifier = Modifier.widthIn(max = 640.dp).fillMaxSize(),
-                enterTransition = { fadeIn(tween(200)) },
-                exitTransition = { fadeOut(tween(120)) },
-                popEnterTransition = { fadeIn(tween(200)) },
-                popExitTransition = { fadeOut(tween(120)) }
+                enterTransition = {
+                    val from = routeIndex(initialState.destination.route)
+                    val to = routeIndex(targetState.destination.route)
+                    val tabs = from >= 0 && to >= 0
+                    val dir = if (tabs && to < from) AnimatedContentTransitionScope.SlideDirection.Right
+                    else AnimatedContentTransitionScope.SlideDirection.Left
+                    slideIntoContainer(dir, tween(320, easing = FastOutSlowInEasing), initialOffset = { if (tabs) it / 5 else it / 3 }) +
+                        fadeIn(tween(260))
+                },
+                exitTransition = {
+                    val from = routeIndex(initialState.destination.route)
+                    val to = routeIndex(targetState.destination.route)
+                    val tabs = from >= 0 && to >= 0
+                    val dir = if (tabs && to < from) AnimatedContentTransitionScope.SlideDirection.Right
+                    else AnimatedContentTransitionScope.SlideDirection.Left
+                    slideOutOfContainer(dir, tween(260, easing = FastOutSlowInEasing), targetOffset = { if (tabs) it / 5 else it / 6 }) +
+                        fadeOut(tween(180))
+                },
+                popEnterTransition = {
+                    slideIntoContainer(
+                        AnimatedContentTransitionScope.SlideDirection.Right, tween(320, easing = FastOutSlowInEasing),
+                        initialOffset = { it / 6 }
+                    ) + fadeIn(tween(260))
+                },
+                popExitTransition = {
+                    slideOutOfContainer(
+                        AnimatedContentTransitionScope.SlideDirection.Right, tween(260, easing = FastOutSlowInEasing),
+                        targetOffset = { it / 3 }
+                    ) + fadeOut(tween(180))
+                }
             ) {
                 composable(Dest.HOME.route) {
                     HomeScreen(

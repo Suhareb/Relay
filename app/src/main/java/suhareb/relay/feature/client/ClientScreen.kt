@@ -4,6 +4,8 @@ import android.app.Activity
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -27,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +53,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import suhareb.relay.LocalContainer
+import suhareb.relay.core.designsystem.LocalHaptics
 import suhareb.relay.core.designsystem.SwitchRow
 import suhareb.relay.core.permissions.PermissionHelper
 import suhareb.relay.core.util.JoinInfo
@@ -78,6 +83,16 @@ fun ReceiverCard() {
     val consentPending by receiver.consentPending.collectAsStateWithLifecycle()
     val settings by container.settings.settings.collectAsStateWithLifecycle(AppSettings())
 
+    val saved by container.settings.savedNetworks.collectAsStateWithLifecycle(emptyList())
+    val haptics = LocalHaptics.current
+    var previousState by remember { mutableStateOf(status.state) }
+    LaunchedEffect(status.state) {
+        if (status.state != previousState) {
+            if (status.state == ClientVpnState.CONNECTED) haptics.confirm()
+            if (status.state == ClientVpnState.ERROR) haptics.reject()
+            previousState = status.state
+        }
+    }
     var manualOpen by rememberSaveable { mutableStateOf(false) }
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf("8282") }
@@ -120,11 +135,15 @@ fun ReceiverCard() {
     }
 
     val cs = MaterialTheme.colorScheme
+    val containerColor by animateColorAsState(
+        when { connected -> cs.primaryContainer; error -> cs.errorContainer; else -> cs.surfaceContainerLow }, label = "receiverContainer"
+    )
+    val contentColor by animateColorAsState(
+        when { connected -> cs.onPrimaryContainer; error -> cs.onErrorContainer; else -> cs.onSurface }, label = "receiverContent"
+    )
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = when { connected -> cs.primaryContainer; error -> cs.errorContainer; else -> cs.surfaceContainerLow },
-            contentColor = when { connected -> cs.onPrimaryContainer; error -> cs.onErrorContainer; else -> cs.onSurface }
-        ),
+        modifier = Modifier.animateContentSize(),
+        colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
         shape = MaterialTheme.shapes.large
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -161,6 +180,7 @@ fun ReceiverCard() {
             } else {
                 Button(
                     onClick = {
+                        haptics.click()
                         scanner.launch(
                             ScanOptions().setPrompt("Scan the QR code on the sharing phone").setBeepEnabled(false)
                                 .setOrientationLocked(false).setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -187,6 +207,18 @@ fun ReceiverCard() {
                 { v -> scope.launch { container.settings.update { this[Keys.AUTO_CONNECT] = v } } },
                 subtitle = "Connect whenever this phone is on a Relay Wi-Fi, including when you open the app."
             )
+            if (saved.isNotEmpty()) {
+                Text("Saved networks (no QR code or password needed)", style = MaterialTheme.typography.titleSmall)
+                saved.forEach { network ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(network.ssid, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(enabled = !busy, onClick = { haptics.click(); receiver.joinSaved(network) }) { Text("Connect") }
+                        IconButton(onClick = { haptics.tick(); receiver.forget(network.ssid) }) {
+                            Icon(Icons.Rounded.Delete, "Forget ${network.ssid}")
+                        }
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Enter address manually", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 IconButton(onClick = { manualOpen = !manualOpen }) {

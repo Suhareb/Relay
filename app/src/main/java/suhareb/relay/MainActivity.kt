@@ -7,7 +7,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import suhareb.relay.core.designsystem.LocalHaptics
 import suhareb.relay.core.designsystem.RelayTheme
+import suhareb.relay.core.designsystem.rememberHaptics
 import suhareb.relay.domain.AppSettings
 
 class MainActivity : ComponentActivity() {
@@ -20,7 +22,8 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle(AppSettings())
-            CompositionLocalProvider(LocalContainer provides container) {
+            val haptics = rememberHaptics(settings.hapticsEnabled)
+            CompositionLocalProvider(LocalContainer provides container, LocalHaptics provides haptics) {
                 RelayTheme(settings) { RelayRoot() }
             }
         }

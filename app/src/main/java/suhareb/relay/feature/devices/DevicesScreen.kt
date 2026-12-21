@@ -41,6 +41,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import suhareb.relay.AppContainer
 import suhareb.relay.LocalContainer
+import suhareb.relay.core.designsystem.animatedItem
 import suhareb.relay.core.designsystem.InfoBanner
 import suhareb.relay.core.designsystem.ScreenScaffold
 import suhareb.relay.core.util.formatBytes
@@ -80,7 +81,7 @@ fun DevicesScreen() {
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
 
     ScreenScaffold("Devices") {
-        item {
+        animatedItem(0) {
             val connected = ui.rows.count { it.info.isActive(now) && !it.info.blocked }
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -93,16 +94,19 @@ fun DevicesScreen() {
                 }
             }
         }
-        item {
+        animatedItem(1) {
             InfoBanner("Android does not let apps read the list of devices on a hotspot. Relay lists devices that are using its proxy, identified by IP address, and only shows names you set yourself.")
         }
         if (ui.rows.isEmpty()) {
-            item { Text(if (active) "No device has used the proxy yet." else "No active session.", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(8.dp)) }
+            animatedItem(2) { Text(if (active) "No device has used the proxy yet." else "No active session.", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(8.dp)) }
         }
         items(ui.rows, key = { it.info.ip }) { row ->
             val info = row.info
             var menu by remember { mutableStateOf(false) }
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+            Card(
+                modifier = Modifier.animateItem(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(row.customName ?: "Unknown device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

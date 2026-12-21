@@ -1,6 +1,7 @@
 package suhareb.relay.feature.connections
 
 import android.content.Intent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import suhareb.relay.LocalContainer
+import suhareb.relay.core.designsystem.animatedItem
 import suhareb.relay.core.designsystem.InfoBanner
 import suhareb.relay.core.designsystem.ScreenScaffold
 import suhareb.relay.core.designsystem.SectionHeader
@@ -78,13 +80,13 @@ fun ConnectScreen(onBack: () -> Unit) {
 
     ScreenScaffold("Connect devices", onBack = onBack) {
         if (state.status != SharingStatus.ACTIVE || net == null || host == null) {
-            item { InfoBanner("Start sharing first. Connection details appear here once the network is up.") }
+            animatedItem(0) { InfoBanner("Start sharing first. Connection details appear here once the network is up.") }
             return@ScreenScaffold
         }
         val proxyText = "$host:$port"
         val wifiPayload = net.ssid?.let { WifiQr.payload(it, net.password) }
 
-        item {
+        animatedItem(1) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
                 Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val mode = if (qrMode == 1 && wifiPayload == null) 0 else qrMode
@@ -114,7 +116,7 @@ fun ConnectScreen(onBack: () -> Unit) {
             }
         }
 
-        item {
+        animatedItem(2) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (net.ssid != null) {
@@ -144,7 +146,7 @@ fun ConnectScreen(onBack: () -> Unit) {
             }
         }
 
-        item {
+        animatedItem(3) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilledTonalButton(onClick = { copy("Proxy host: $host\nProxy port: $port") }, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.ContentCopy, null, Modifier.size(18.dp))
@@ -169,7 +171,7 @@ fun ConnectScreen(onBack: () -> Unit) {
             }
         }
 
-        item {
+        animatedItem(4) {
             InfoBanner(
                 "Only apps that follow the system proxy settings will use your connection. Apps that ignore the proxy won\u2019t work, unless the other device is an Android phone running Relay: it can use \u201CReceive through another Relay\u201D to tunnel every app.",
                 icon = Icons.Rounded.Warning,
@@ -178,9 +180,9 @@ fun ConnectScreen(onBack: () -> Unit) {
             )
         }
 
-        item { SectionHeader("How to connect") }
+        animatedItem(5) { SectionHeader("How to connect") }
         items(platformSteps) { (os, steps) ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+            Card(modifier = Modifier.animateContentSize(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(os, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -195,8 +197,8 @@ fun ConnectScreen(onBack: () -> Unit) {
             }
         }
 
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        animatedItem(6) {
+            Card(modifier = Modifier.animateContentSize(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Manual proxy setup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

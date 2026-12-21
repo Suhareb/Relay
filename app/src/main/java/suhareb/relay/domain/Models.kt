@@ -103,5 +103,9 @@ data class AppSettings(
     val routeThroughVpn: Boolean = false,
     val speedUnit: SpeedUnit = SpeedUnit.AUTO,
     val saveHistory: Boolean = true,
-    val autoConnect: Boolean = true
+    val autoConnect: Boolean = true,
+    val hapticsEnabled: Boolean = true
 )
+
+/** A Relay Wi-Fi the receiver joined once; the password is stored encrypted. */
+data class SavedNetwork(val ssid: String, val password: String?, val host: String?, val port: Int?)

@@ -8,7 +8,11 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
+import kotlinx.coroutines.flow.first
 import suhareb.relay.core.util.JoinInfo
+import suhareb.relay.domain.SavedNetwork
 import suhareb.relay.data.SettingsRepository
 import suhareb.relay.service.SharingController
 import kotlinx.coroutines.CoroutineScope
@@ -115,6 +119,7 @@ class ReceiverController(
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 JoinedNetwork.network = network
+                remember(info)
                 detectAndConnect(network, info.host, info.port, silent = false)
             }
 
@@ -138,6 +143,40 @@ class ReceiverController(
         } catch (e: Exception) {
             joinCallback = null
             phase.value = "Android refused the Wi-Fi request (${e.javaClass.simpleName}). Check Wi-Fi and permissions."
+        }
+    }
+
+    /** One tap on a saved network: no QR code, no typing. */
+    fun joinSaved(network: SavedNetwork) = join(JoinInfo(network.ssid, network.password, network.host, network.port))
+
+    fun forget(ssid: String) {
+        scope.launch {
+            settings.savedNetworks.first().firstOrNull { it.ssid == ssid }?.let { suggest(it.ssid, it.password, add = false) }
+            settings.forgetNetwork(ssid)
+        }
+    }
+
+    /**
+     * Stores the network (password encrypted) and registers it as a Wi-Fi suggestion, so Android itself
+     * reconnects to it whenever it is in range. Android asks for a one-time approval of suggestions.
+     */
+    private fun remember(info: JoinInfo) {
+        val ssid = info.ssid ?: return
+        scope.launch {
+            settings.saveNetwork(SavedNetwork(ssid, info.password, info.host, info.port))
+            suggest(ssid, info.password, add = true)
+        }
+    }
+
+    private fun suggest(ssid: String, password: String?, add: Boolean) {
+        if (Build.VERSION.SDK_INT < 29) return
+        try {
+            val wifi = context.getSystemService(WifiManager::class.java) ?: return
+            val suggestion = WifiNetworkSuggestion.Builder().setSsid(ssid).apply {
+                if (!password.isNullOrEmpty()) setWpa2Passphrase(password)
+            }.build()
+            if (add) wifi.addNetworkSuggestions(listOf(suggestion)) else wifi.removeNetworkSuggestions(listOf(suggestion))
+        } catch (_: Exception) {
         }
     }
 

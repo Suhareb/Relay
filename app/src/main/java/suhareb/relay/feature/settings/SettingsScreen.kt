@@ -47,6 +47,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import android.os.Build
 import suhareb.relay.AppContainer
 import suhareb.relay.LocalContainer
+import suhareb.relay.core.designsystem.animatedItem
 import suhareb.relay.core.designsystem.AccentPresets
 import suhareb.relay.core.designsystem.ChoiceChips
 import suhareb.relay.core.designsystem.InfoBanner
@@ -103,8 +104,8 @@ fun SettingsScreen() {
     val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     ScreenScaffold("Settings") {
-        item { SectionHeader("Appearance") }
-        item {
+        animatedItem(0) { SectionHeader("Appearance") }
+        animatedItem(1) {
             SettingsCard {
                 ChoiceChips(
                     listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark"), s.theme
@@ -114,6 +115,10 @@ fun SettingsScreen() {
                     { v -> vm.update { this[Keys.DYNAMIC] = v } },
                     subtitle = if (dynamicAvailable) "Use colors from your wallpaper" else "Requires Android 12 or newer",
                     enabled = dynamicAvailable
+                )
+                SwitchRow(
+                    "Haptic feedback", s.hapticsEnabled, { v -> vm.update { this[Keys.HAPTICS] = v } },
+                    subtitle = "Subtle vibration on taps and connection changes"
                 )
                 val accentActive = !(s.dynamicColor && dynamicAvailable)
                 Text(
@@ -133,8 +138,8 @@ fun SettingsScreen() {
             }
         }
 
-        item { SectionHeader("Network") }
-        item {
+        animatedItem(2) { SectionHeader("Network") }
+        animatedItem(3) {
             SettingsCard {
                 Text("Default connection mode", style = MaterialTheme.typography.bodyLarge)
                 ChoiceChips(ConnectionMode.entries.map { it to it.label }, s.mode, enabled = !ui.sharingActive) { v ->
@@ -185,8 +190,8 @@ fun SettingsScreen() {
             }
         }
 
-        item { SectionHeader("Security") }
-        item {
+        animatedItem(4) { SectionHeader("Security") }
+        animatedItem(5) {
             SettingsCard {
                 SwitchRow("Show password by default", s.showPassword, { v -> vm.update { this[Keys.SHOW_PASSWORD] = v } })
                 SwitchRow("Confirm before stopping", s.confirmStop, { v -> vm.update { this[Keys.CONFIRM_STOP] = v } })
@@ -202,8 +207,8 @@ fun SettingsScreen() {
             }
         }
 
-        item { SectionHeader("Privacy") }
-        item {
+        animatedItem(6) { SectionHeader("Privacy") }
+        animatedItem(7) {
             SettingsCard {
                 SwitchRow("Keep session history", s.saveHistory, { v -> vm.update { this[Keys.SAVE_HISTORY] = v } }, subtitle = "Stored only on this phone")
                 OutlinedButton(onClick = vm::clearHistory, enabled = ui.historyCount > 0) { Text("Clear history (${ui.historyCount})") }
@@ -218,8 +223,8 @@ fun SettingsScreen() {
             }
         }
 
-        item { SectionHeader("About") }
-        item {
+        animatedItem(8) { SectionHeader("About") }
+        animatedItem(9) {
             SettingsCard {
                 Text("Relay $versionName", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("License: Apache-2.0", style = MaterialTheme.typography.bodyMedium)
@@ -227,7 +232,7 @@ fun SettingsScreen() {
                 OutlinedButton(onClick = { uriHandler.openUri(GITHUB_URL) }) { Text("GitHub repository") }
             }
         }
-        item { InfoBanner("Relay shares through an HTTP proxy. It cannot turn Android\u2019s own hotspot on or off, and apps that ignore proxy settings won\u2019t use the shared connection.") }
+        animatedItem(10) { InfoBanner("Relay shares through an HTTP proxy. It cannot turn Android\u2019s own hotspot on or off, and apps that ignore proxy settings won\u2019t use the shared connection.") }
     }
 }
 

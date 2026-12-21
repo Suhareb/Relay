@@ -109,10 +109,11 @@ fun <T> ChoiceChips(
     enabled: Boolean = true,
     onSelect: (T) -> Unit
 ) {
+    val haptics = LocalHaptics.current
     Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (value, label) ->
             FilterChip(
-                selected = value == selected, onClick = { onSelect(value) },
+                selected = value == selected, onClick = { haptics.tick(); onSelect(value) },
                 enabled = enabled, label = { Text(label) }
             )
         }
@@ -127,9 +128,10 @@ fun SwitchRow(
     subtitle: String? = null,
     enabled: Boolean = true
 ) {
+    val haptics = LocalHaptics.current
     Row(
         Modifier.fillMaxWidth()
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = { haptics.toggle(it); onCheckedChange(it) })
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)

@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import suhareb.relay.AppContainer
 import suhareb.relay.LocalContainer
+import suhareb.relay.core.designsystem.animatedItem
 import suhareb.relay.core.designsystem.ChoiceChips
 import suhareb.relay.core.designsystem.ScreenScaffold
 import suhareb.relay.core.designsystem.SectionHeader
@@ -102,7 +103,7 @@ fun StatisticsScreen() {
     val shown = ui.samples.takeLast(window)
 
     ScreenScaffold("Statistics") {
-        item {
+        animatedItem(0) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth()) {
@@ -118,8 +119,8 @@ fun StatisticsScreen() {
                 }
             }
         }
-        item { SectionHeader(if (ui.receiving) "This session (receiving)" else "This session") }
-        item {
+        animatedItem(1) { SectionHeader(if (ui.receiving) "This session (receiving)" else "This session") }
+        animatedItem(2) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Stat("Downloaded", formatBytes(ui.totals.down))
@@ -136,8 +137,8 @@ fun StatisticsScreen() {
             }
         }
         if (ui.errors.isNotEmpty()) {
-            item { SectionHeader("Recent proxy problems") }
-            item {
+            animatedItem(3) { SectionHeader("Recent proxy problems") }
+            animatedItem(4) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         ui.errors.asReversed().forEach {
@@ -147,9 +148,9 @@ fun StatisticsScreen() {
                 }
             }
         }
-        item { SectionHeader("History (stored only on this phone)") }
+        animatedItem(5) { SectionHeader("History (stored only on this phone)") }
         if (ui.history.isEmpty()) {
-            item { Text("No saved sessions.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(4.dp)) }
+            animatedItem(6) { Text("No saved sessions.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(4.dp)) }
         }
         items(ui.history) { r ->
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {

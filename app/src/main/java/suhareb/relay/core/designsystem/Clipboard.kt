@@ -7,5 +7,9 @@ import androidx.compose.ui.text.AnnotatedString
 @Composable
 fun rememberCopier(): (String) -> Unit {
     val clipboard = LocalClipboardManager.current
-    return { text -> clipboard.setText(AnnotatedString(text)) }
+    val haptics = LocalHaptics.current
+    return { text ->
+        clipboard.setText(AnnotatedString(text))
+        haptics.confirm()
+    }
 }

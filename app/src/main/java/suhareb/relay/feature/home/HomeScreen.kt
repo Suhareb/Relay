@@ -2,7 +2,14 @@ package suhareb.relay.feature.home
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -73,7 +80,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import suhareb.relay.LocalContainer
 import suhareb.relay.feature.client.ReceiverCard
+import suhareb.relay.core.designsystem.animatedItem
 import suhareb.relay.core.designsystem.InfoBanner
+import suhareb.relay.core.designsystem.LocalHaptics
 import suhareb.relay.core.designsystem.TrafficChart
 import suhareb.relay.core.permissions.PermissionHelper
 import suhareb.relay.core.util.formatDuration
@@ -82,7 +91,7 @@ import suhareb.relay.domain.ConnectionMode
 import suhareb.relay.domain.SharingStatus
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class)
 @Composable
 fun HomeScreen(onOpenConnect: () -> Unit) {
     val container = LocalContainer.current
@@ -106,6 +115,19 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
                 container.receiver.scanNow()
                 delay(10_000)
             }
+        }
+    }
+    val haptics = LocalHaptics.current
+    var previousStatus by remember { mutableStateOf(state.status) }
+    LaunchedEffect(state.status) {
+        if (state.status != previousStatus) {
+            when (state.status) {
+                SharingStatus.ACTIVE -> haptics.confirm()
+                SharingStatus.ERROR -> haptics.reject()
+                SharingStatus.OFF -> if (previousStatus == SharingStatus.ACTIVE) haptics.tick()
+                SharingStatus.STARTING -> Unit
+            }
+            previousStatus = state.status
         }
     }
     LaunchedEffect(state.status) {
@@ -133,7 +155,7 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
+        animatedItem(0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.WifiTethering, null, tint = cs.primary, modifier = Modifier.size(32.dp))
                 Text(
@@ -142,37 +164,46 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
                 )
             }
         }
-        item {
+        animatedItem(1) {
             Text("Your connection, shared.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         }
-        item {
+        animatedItem(2) {
             Card(colors = CardDefaults.cardColors(containerColor = cardColor, contentColor = onCard), shape = MaterialTheme.shapes.large) {
                 Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     PulsingIcon(busy, if (active) cs.onPrimary else cs.primary)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            when (state.status) {
-                                SharingStatus.OFF -> "Sharing is off"
-                                SharingStatus.STARTING -> "Starting\u2026"
-                                SharingStatus.ACTIVE -> "Sharing is on"
-                                SharingStatus.ERROR -> "Couldn\u2019t start"
+                        AnimatedContent(
+                            targetState = state.status,
+                            transitionSpec = {
+                                (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 3 }) togetherWith
+                                    (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
                             },
-                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
-                        )
+                            label = "status"
+                        ) { status ->
+                            Text(
+                                when (status) {
+                                    SharingStatus.OFF -> "Sharing is off"
+                                    SharingStatus.STARTING -> "Starting\u2026"
+                                    SharingStatus.ACTIVE -> "Sharing is on"
+                                    SharingStatus.ERROR -> "Couldn\u2019t start"
+                                },
+                                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
+                            )
+                        }
                         Text(
                             if (active) formatDuration((now - state.startedAtMillis) / 1000) else ui.settings.mode.label,
                             style = MaterialTheme.typography.titleMedium
                         )
                         if (active) {
                             FilledTonalButton(
-                                onClick = { if (ui.settings.confirmStop) confirmStop = true else vm.stop() },
+                                onClick = { haptics.click(); if (ui.settings.confirmStop) confirmStop = true else vm.stop() },
                                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = cs.primaryContainer, contentColor = cs.onPrimaryContainer)
                             ) {
                                 Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp))
                                 Text("Stop sharing", Modifier.padding(start = 8.dp))
                             }
                         } else {
-                            Button(onClick = { if (busy) vm.stop() else startOrRequest() }) {
+                            Button(onClick = { haptics.click(); if (busy) vm.stop() else startOrRequest() }) {
                                 Icon(if (busy) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null, Modifier.size(18.dp))
                                 Text(if (busy) "Cancel" else "Start sharing", Modifier.padding(start = 8.dp))
                             }
@@ -182,7 +213,7 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
             }
         }
         if (active) {
-            item {
+            animatedItem(3) {
                 FilledTonalButton(onClick = onOpenConnect, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.QrCode2, null, Modifier.size(18.dp))
                     Text("Connect devices", Modifier.padding(start = 8.dp))
@@ -190,7 +221,7 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
             }
         }
         if (state.status == SharingStatus.ERROR && state.error != null) {
-            item {
+            animatedItem(4) {
                 InfoBanner(state.error, icon = Icons.Rounded.Error, container = cs.errorContainer, content = cs.onErrorContainer)
             }
         }
@@ -206,20 +237,20 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
         items(state.warnings) { w ->
             InfoBanner(w, icon = Icons.Rounded.Warning, container = cs.tertiaryContainer, content = cs.onTertiaryContainer)
         }
-        item {
+        animatedItem(5) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 ConnectionMode.entries.forEachIndexed { i, m ->
                     SegmentedButton(
                         selected = ui.settings.mode == m,
-                        onClick = { vm.setMode(m) },
+                        onClick = { haptics.tick(); vm.setMode(m) },
                         enabled = !busy,
                         shape = SegmentedButtonDefaults.itemShape(i, ConnectionMode.entries.size)
                     ) { Text(m.label) }
                 }
             }
         }
-        item { ReceiverCard() }
-        item {
+        animatedItem(6) { ReceiverCard() }
+        animatedItem(7) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OverviewTile("Upstream", if (ui.upstream.available) ui.upstream.label else "None", Modifier.weight(1f))
                 OverviewTile(
@@ -234,7 +265,7 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
                 )
             }
         }
-        item {
+        animatedItem(8) {
             val last = ui.samples.lastOrNull()
             Card(colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow), shape = MaterialTheme.shapes.large) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -247,7 +278,7 @@ fun HomeScreen(onOpenConnect: () -> Unit) {
                 }
             }
         }
-        item {
+        animatedItem(9) {
             Text(
                 "Relay shares through a proxy. Devices must set Relay as their Wi-Fi proxy, and only apps that respect the proxy settings will use your connection. Android phones running Relay can instead use \u201CReceive through another Relay\u201D to tunnel every app.",
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant

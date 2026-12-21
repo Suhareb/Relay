@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import suhareb.relay.core.util.SecretStore
 import suhareb.relay.domain.AppSettings
+import suhareb.relay.domain.SavedNetwork
 import suhareb.relay.domain.ConnectionMode
 import suhareb.relay.domain.DownstreamType
 import suhareb.relay.domain.SessionRecord
@@ -39,6 +40,8 @@ object Keys {
     val HISTORY = stringPreferencesKey("history")
     val AUTO_CONNECT = booleanPreferencesKey("auto_connect")
     val PASSWORD_ENC = stringPreferencesKey("password_enc")
+    val NETWORKS_ENC = stringPreferencesKey("networks_enc")
+    val HAPTICS = booleanPreferencesKey("haptics")
     const val DEVICE_NAME_PREFIX = "dev_"
 }
 
@@ -65,7 +68,8 @@ class SettingsRepository(context: Context) {
             routeThroughVpn = p[Keys.ROUTE_VPN] ?: defaults.routeThroughVpn,
             speedUnit = p[Keys.SPEED_UNIT].toEnum(SpeedUnit.AUTO),
             saveHistory = p[Keys.SAVE_HISTORY] ?: defaults.saveHistory,
-            autoConnect = p[Keys.AUTO_CONNECT] ?: defaults.autoConnect
+            autoConnect = p[Keys.AUTO_CONNECT] ?: defaults.autoConnect,
+            hapticsEnabled = p[Keys.HAPTICS] ?: defaults.hapticsEnabled
         )
     }
 
@@ -94,6 +98,42 @@ class SettingsRepository(context: Context) {
     suspend fun renameDevice(ip: String, name: String) {
         val key = stringPreferencesKey(Keys.DEVICE_NAME_PREFIX + ip)
         store.edit { if (name.isBlank()) it.remove(key) else it[key] = name.trim().take(40) }
+    }
+
+    /** Relay networks joined from this phone, so the password never has to be typed or scanned again. */
+    val savedNetworks: Flow<List<SavedNetwork>> = store.data.map { p ->
+        p[Keys.NETWORKS_ENC]?.let { SecretStore.decrypt(it) }?.let { parseNetworks(it) }.orEmpty()
+    }
+
+    suspend fun saveNetwork(network: SavedNetwork) {
+        store.edit { p ->
+            val current = p[Keys.NETWORKS_ENC]?.let { SecretStore.decrypt(it) }?.let { parseNetworks(it) }.orEmpty()
+            val updated = (current.filter { it.ssid != network.ssid } + network).takeLast(10)
+            p[Keys.NETWORKS_ENC] = SecretStore.encrypt(serializeNetworks(updated))
+        }
+    }
+
+    suspend fun forgetNetwork(ssid: String) {
+        store.edit { p ->
+            val current = p[Keys.NETWORKS_ENC]?.let { SecretStore.decrypt(it) }?.let { parseNetworks(it) }.orEmpty()
+            val updated = current.filter { it.ssid != ssid }
+            if (updated.isEmpty()) p.remove(Keys.NETWORKS_ENC) else p[Keys.NETWORKS_ENC] = SecretStore.encrypt(serializeNetworks(updated))
+        }
+    }
+
+    companion object {
+        private const val SEP = "\u0001"
+
+        fun serializeNetworks(list: List<SavedNetwork>): String = list.joinToString("\n") {
+            listOf(it.ssid, it.password.orEmpty(), it.host.orEmpty(), it.port?.toString().orEmpty())
+                .joinToString(SEP) { f -> f.replace("\n", " ").replace(SEP, " ") }
+        }
+
+        fun parseNetworks(text: String): List<SavedNetwork> = text.lines().mapNotNull { line ->
+            val f = line.split(SEP)
+            if (f.size != 4 || f[0].isBlank()) null
+            else SavedNetwork(f[0], f[1].ifEmpty { null }, f[2].ifEmpty { null }, f[3].toIntOrNull())
+        }
     }
 }
 
