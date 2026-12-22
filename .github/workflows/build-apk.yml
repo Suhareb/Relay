@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
   release:
     types: [published]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -55,11 +57,13 @@ jobs:
           mkdir -p dist
           cp "$APK_SRC" "dist/Relay.apk"
 
-          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == v* ]]; then
-            cp "$APK_SRC" "dist/Relay-${{ github.ref_name }}.apk"
-            echo "is_tag_release=true" >> "$GITHUB_OUTPUT"
+          TAG="${{ github.event.release.tag_name }}"
+          if [[ -n "$TAG" && "$TAG" == v* ]]; then
+            cp "$APK_SRC" "dist/Relay-${TAG}.apk"
+            echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "is_tag_release=false" >> "$GITHUB_OUTPUT"
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload Relay APK artifact
@@ -71,9 +75,9 @@ jobs:
           retention-days: 14
 
       - name: Attach APK to GitHub Release
-        if: steps.stage.outputs.is_tag_release == 'true'
+        if: steps.stage.outputs.is_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/Relay.apk
-            dist/Relay-${{ github.ref_name }}.apk
+            dist/Relay-${{ steps.stage.outputs.tag_name }}.apk
