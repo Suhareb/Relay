@@ -1,15 +1,17 @@
-
 name: Build Relay APK
 
 on:
   push:
     branches:
       - main
-
+    tags:
+      - 'v*'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -42,13 +44,46 @@ jobs:
       - name: Verify Gradle
         run: gradle --version
 
-      - name: Build Relay Debug APK
-        run: gradle assembleDebug --stacktrace --no-daemon
+      - name: Decode release keystore
+        if: secrets.RELEASE_KEYSTORE_BASE64 != ''
+        run: |
+          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > release.jks
 
-      - name: Upload Relay APK
+      - name: Build Relay Release APK
+        env:
+          RELEASE_STORE_FILE: release.jks
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
+
+      - name: Stage Relay APK
+        id: stage
+        run: |
+          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -n "$APK_SRC"
+          mkdir -p dist
+          cp "$APK_SRC" "dist/Relay.apk"
+
+          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == v* ]]; then
+            cp "$APK_SRC" "dist/Relay-${{ github.ref_name }}.apk"
+            echo "is_tag_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_tag_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Relay APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: Relay
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/Relay.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Attach APK to GitHub Release
+        if: steps.stage.outputs.is_tag_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Relay.apk
+            dist/Relay-${{ github.ref_name }}.apk
